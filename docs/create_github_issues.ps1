@@ -33,6 +33,6 @@ gh issue create --title "[Elif] Gun 3-4 Ne Olurdu Senaryo Ekrani ve Bildirim Gec
 
 gh issue create --title "[Emrah] Gun 1-3 Gaziantep Koordinat Veri Seti ve Excel TOPSIS Dogrulama" --label "veri-ve-test" --body "Sorumlu Emrah Pekmezci. 1 okul, 12-15 durak ve 5-6 gercek hastane JSON verisi, 5 test senaryosu ve Excel el hesabi dogrulamasi. Teslim Gun 3."
 
-gh issue create --title "[Emrah] Gun 6-7 Uctan Uca Test, KDS Raporu ve 8 Slaytlik Sunum" --label "veri-ve-test" --body "Sorumlu Emrah Pekmezci. 5 senaryonun uygulamada testi, ekran goruntuleri, KDS raporu ve kisa sunum slaytlarinin tamamlanmasi. Teslim Gun 7."
+gh issue create --title "[Emrah] Gun 6-7 Uctan Uca Test ve KDS Raporu" --label "veri-ve-test" --body "Sorumlu Emrah Pekmezci. 5 senaryonun uygulamada testi, ekran goruntuleri, dogrulama tablolari ve KDS ders raporunun tamamlanmasi. Teslim Gun 7."
 
 Write-Host "Tum GitHub yapisi ve 10 gorev karti basariyla olusturuldu."
