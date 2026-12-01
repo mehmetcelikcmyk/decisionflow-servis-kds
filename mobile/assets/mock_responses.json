@@ -1,0 +1,76 @@
+{
+  "optimize_route_example": {
+    "ordered_stop_ids": [1, 2, 3, 5, 6, 8, 9, 10, 11, 12],
+    "skipped_student_ids": [4, 7],
+    "total_distance_km": 11.4,
+    "total_duration_min": 21.8,
+    "saved_duration_min": 4.6,
+    "saved_fuel_liters": 0.34,
+    "provider": "mock",
+    "polyline": [
+      [37.0812, 37.3185],
+      [37.0785, 37.3264],
+      [37.0752, 37.3348],
+      [37.0728, 37.3435],
+      [37.0744, 37.3522],
+      [37.0695, 37.3586],
+      [37.0682, 37.3721],
+      [37.0654, 37.3768],
+      [37.0662, 37.3833]
+    ],
+    "summary_text": "2 gelmeyen öğrenci rotadan çıkarıldı, 4.6 dakika ve 0.34 litre yakıt tasarrufu sağlandı."
+  },
+  "emergency_hospital_example": {
+    "recommended_hospital_id": 5,
+    "rankings": [
+      {
+        "hospital_id": 5,
+        "name": "Özel SANKO Üniversitesi Hastanesi",
+        "topsis_score": 0.892,
+        "distance_km": 2.4,
+        "eta_min": 5.2,
+        "occupancy_percent": 35,
+        "pediatric_er_score": 9,
+        "reason": "Varış süresi kısa, acil yoğunluğu düşük ve çocuk acil puanı yüksek olduğu için birinci sırada önerildi.",
+        "polyline": [
+          [37.0728, 37.3435],
+          [37.0695, 37.3586],
+          [37.0679, 37.3672]
+        ]
+      },
+      {
+        "hospital_id": 2,
+        "name": "Gaziantep Üniversitesi Tıp Fakültesi Hastanesi",
+        "topsis_score": 0.741,
+        "distance_km": 4.9,
+        "eta_min": 9.1,
+        "occupancy_percent": 62,
+        "pediatric_er_score": 10,
+        "reason": "Çocuk acil puanı en yüksek seçenek ancak varış süresi ve yoğunluk daha fazla.",
+        "polyline": [
+          [37.0728, 37.3435],
+          [37.0540, 37.3260],
+          [37.0376, 37.3143]
+        ]
+      }
+    ]
+  },
+  "what_if_example": {
+    "baseline": {
+      "distance_km": 13.8,
+      "duration_min": 26.4,
+      "estimated_fuel_liters": 1.66
+    },
+    "scenario": {
+      "distance_km": 15.6,
+      "duration_min": 35.1,
+      "estimated_fuel_liters": 1.87
+    },
+    "delta": {
+      "distance_diff_km": 1.8,
+      "duration_diff_min": 8.7,
+      "fuel_diff_liters": 0.21
+    },
+    "recommendation": "Seçilen engel ve trafik artışı nedeniyle gecikme 8.7 dakika yükseliyor, alternatif yan yol rotası önerilir."
+  }
+}
