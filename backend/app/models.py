@@ -126,3 +126,8 @@ class NotificationCreateRequest(BaseModel):
     target: Literal["veli", "okul_yonetimi", "hepsi"] = "hepsi"
     category: Literal["acil_durum", "rota_degisimi", "durak_atlama"] = "rota_degisimi"
     message: str
+
+
+class AttendanceUpdateRequest(BaseModel):
+    attending: bool
+

@@ -1,11 +1,9 @@
-import json
-from datetime import datetime
-from pathlib import Path
 from typing import List
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
+from . import database
 from .kds_engine import (
     DEFAULT_CASE_WEIGHTS,
     estimate_fuel_liters,
@@ -13,27 +11,24 @@ from .kds_engine import (
     rank_hospitals_topsis,
 )
 from .models import (
+    AttendanceUpdateRequest,
     EmergencyHospitalRequest,
     EmergencyHospitalResponse,
-    Hospital,
     NotificationCreateRequest,
     NotificationItem,
     OptimizeRouteRequest,
     OptimizeRouteResponse,
     ScenarioDelta,
     ScenarioMetrics,
-    School,
     Student,
     WhatIfRequest,
     WhatIfResponse,
 )
 from .routing_service import OsrmRouteProvider
 
-DATA_PATH = Path(__file__).resolve().parents[2] / "data" / "gaziantep_seed.json"
-
 app = FastAPI(
     title="DecisionFlow Öğrenci Servisi KDS API",
-    version="1.0.0",
+    version="1.1.0",
 )
 
 app.add_middleware(
@@ -45,76 +40,81 @@ app.add_middleware(
 )
 
 route_provider = OsrmRouteProvider()
-
-
-def _load_seed_data():
-    if not DATA_PATH.exists():
-        raise FileNotFoundError(f"Veri seti bulunamadi: {DATA_PATH}")
-    with DATA_PATH.open("r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-_seed = _load_seed_data()
-SCHOOL = School(**_seed["school"])
-STUDENTS: List[Student] = [Student(**s) for s in _seed["students"]]
-HOSPITALS: List[Hospital] = [Hospital(**h) for h in _seed["hospitals"]]
-NOTIFICATIONS: List[NotificationItem] = [
-    NotificationItem(
-        id=1,
-        timestamp=datetime.now().strftime("%H:%M"),
-        target="okul_yonetimi",
-        category="rota_degisimi",
-        message="Sabah servisi başlangıç rotası 12 öğrenci için oluşturuldu.",
-    )
-]
+_meta = database.init_db()
 
 
 @app.get("/api/health")
 async def health_check():
-    return {"status": "ok", "city": _seed.get("city", "Gaziantep")}
+    return {
+        "status": "ok",
+        "city": _meta["city"],
+        "database": "sqlite",
+        "student_count": len(database.list_students()),
+        "hospital_count": len(database.list_hospitals()),
+    }
 
 
 @app.get("/api/students")
 async def get_students():
+    school = database.get_school()
+    students = database.list_students()
     return {
-        "school": SCHOOL.model_dump(),
-        "default_bus_location": _seed["default_bus_location"],
-        "students": [s.model_dump() for s in STUDENTS],
+        "school": school.model_dump(),
+        "default_bus_location": _meta["default_bus_location"],
+        "students": [s.model_dump() for s in students],
     }
+
+
+@app.patch("/api/students/{student_id}/attendance", response_model=Student)
+async def update_attendance(student_id: int, req: AttendanceUpdateRequest):
+    updated = database.update_student_attendance(student_id, req.attending)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Öğrenci bulunamadı.")
+
+    status_text = "servisi kullanacak" if req.attending else "bugün gelmeyecek olarak işaretlendi"
+    database.add_notification(
+        target="okul_yonetimi",
+        category="durak_atlama",
+        message=f"{updated.name} ({updated.stop_name}) {status_text}.",
+    )
+    return updated
 
 
 @app.get("/api/hospitals")
 async def get_hospitals():
-    return {"hospitals": [h.model_dump() for h in HOSPITALS]}
+    hospitals = database.list_hospitals()
+    return {"hospitals": [h.model_dump() for h in hospitals]}
 
 
 @app.post("/api/route/optimize", response_model=OptimizeRouteResponse)
 async def optimize_route(req: OptimizeRouteRequest):
+    school = database.get_school()
+    all_students = database.list_students()
+
     attending_set = set(req.attending_student_ids)
-    active_students = [s for s in STUDENTS if s.id in attending_set]
-    skipped_ids = [s.id for s in STUDENTS if s.id not in attending_set]
+    active_students = [s for s in all_students if s.id in attending_set]
+    skipped_ids = [s.id for s in all_students if s.id not in attending_set]
 
     if not active_students:
         raise HTTPException(status_code=400, detail="En az bir öğrenci seçili olmalıdır.")
 
     ordered_active = order_stops_nearest_neighbor(
-        req.bus_location, active_students, SCHOOL, req.blocked_points
+        req.bus_location, active_students, school, req.blocked_points
     )
     active_waypoints = (
         [(req.bus_location.lat, req.bus_location.lng)]
         + [(s.lat, s.lng) for s in ordered_active]
-        + [(SCHOOL.lat, SCHOOL.lng)]
+        + [(school.lat, school.lng)]
     )
     active_route = await route_provider.get_route(active_waypoints)
 
-    # Tum ogrencilerin bindigi baz rota ile tasarruf kiyaslamasi
     ordered_all = order_stops_nearest_neighbor(
-        req.bus_location, STUDENTS, SCHOOL, req.blocked_points
+        req.bus_location, all_students, school, req.blocked_points
     )
     all_waypoints = (
         [(req.bus_location.lat, req.bus_location.lng)]
         + [(s.lat, s.lng) for s in ordered_all]
-        + [(SCHOOL.lat, SCHOOL.lng)]
+        + [(school.lat, school.lng)]
     )
     all_route = await route_provider.get_route(all_waypoints)
 
@@ -145,26 +145,28 @@ async def optimize_route(req: OptimizeRouteRequest):
 
 @app.post("/api/emergency/hospital", response_model=EmergencyHospitalResponse)
 async def select_emergency_hospital(req: EmergencyHospitalRequest):
+    hospitals = database.list_hospitals()
     weights = req.weights or DEFAULT_CASE_WEIGHTS[req.emergency_type]
     rankings = await rank_hospitals_topsis(
         bus_location=req.bus_location,
-        hospitals=HOSPITALS,
+        hospitals=hospitals,
         emergency_type=req.emergency_type,
         weights=weights,
         route_provider=route_provider,
     )
     top = rankings[0]
-    NOTIFICATIONS.insert(
-        0,
-        NotificationItem(
-            id=len(NOTIFICATIONS) + 1,
-            timestamp=datetime.now().strftime("%H:%M"),
-            target="hepsi",
-            category="acil_durum",
-            message=(
-                f"Acil durum bildirimi ({req.emergency_type}) servis "
-                f"{top.name} yönüne çevrildi, tahmini varış {top.eta_min} dakika."
-            ),
+    database.add_emergency_log(
+        emergency_type=req.emergency_type,
+        recommended_hospital=top.name,
+        topsis_score=top.topsis_score,
+        eta_min=top.eta_min,
+    )
+    database.add_notification(
+        target="hepsi",
+        category="acil_durum",
+        message=(
+            f"Acil durum bildirimi {req.emergency_type}, servis "
+            f"{top.name} yönüne çevrildi, tahmini varış {top.eta_min} dakika."
         ),
     )
     return EmergencyHospitalResponse(
@@ -173,32 +175,39 @@ async def select_emergency_hospital(req: EmergencyHospitalRequest):
     )
 
 
+@app.get("/api/emergency/logs")
+async def get_emergency_logs():
+    return {"logs": database.list_emergency_logs()}
+
+
 @app.post("/api/route/what-if", response_model=WhatIfResponse)
 async def run_what_if_scenario(req: WhatIfRequest):
+    school = database.get_school()
+    all_students = database.list_students()
     attending_set = set(req.attending_student_ids)
-    active_students = [s for s in STUDENTS if s.id in attending_set]
+    active_students = [s for s in all_students if s.id in attending_set]
+
     if not active_students:
         raise HTTPException(status_code=400, detail="Senaryo için en az bir öğrenci seçilmelidir.")
 
-    base_ordered = order_stops_nearest_neighbor(req.bus_location, active_students, SCHOOL, [])
+    base_ordered = order_stops_nearest_neighbor(req.bus_location, active_students, school, [])
     base_waypoints = (
         [(req.bus_location.lat, req.bus_location.lng)]
         + [(s.lat, s.lng) for s in base_ordered]
-        + [(SCHOOL.lat, SCHOOL.lng)]
+        + [(school.lat, school.lng)]
     )
     base_res = await route_provider.get_route(base_waypoints)
 
     scen_ordered = order_stops_nearest_neighbor(
-        req.bus_location, active_students, SCHOOL, req.blocked_points
+        req.bus_location, active_students, school, req.blocked_points
     )
     scen_waypoints = (
         [(req.bus_location.lat, req.bus_location.lng)]
         + [(s.lat, s.lng) for s in scen_ordered]
-        + [(SCHOOL.lat, SCHOOL.lng)]
+        + [(school.lat, school.lng)]
     )
     scen_res = await route_provider.get_route(scen_waypoints)
 
-    # Engel sayisi ve trafik carpani ile senaryo sure ve mesafe etkisi
     block_extra_km = round(len(req.blocked_points) * 1.15, 2)
     scen_dist = round(scen_res.distance_km + block_extra_km, 2)
     scen_dur = round((scen_res.duration_min * req.traffic_multiplier) + len(req.blocked_points) * 3.5, 1)
@@ -239,17 +248,13 @@ async def run_what_if_scenario(req: WhatIfRequest):
 
 @app.get("/api/notifications", response_model=List[NotificationItem])
 async def list_notifications():
-    return NOTIFICATIONS
+    return database.list_notifications()
 
 
 @app.post("/api/notifications", response_model=NotificationItem)
 async def create_notification(req: NotificationCreateRequest):
-    item = NotificationItem(
-        id=len(NOTIFICATIONS) + 1,
-        timestamp=datetime.now().strftime("%H:%M"),
+    return database.add_notification(
         target=req.target,
         category=req.category,
         message=req.message,
     )
-    NOTIFICATIONS.insert(0, item)
-    return item

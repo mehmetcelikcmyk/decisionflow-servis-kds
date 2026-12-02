@@ -176,8 +176,17 @@ Yanıt Örneği
 
 ---
 
-## 6. Bildirim Geçmişi
+## 6. Bildirim Geçmişi ve Kalıcı Yoklama Güncelleme
 
 `GET /api/notifications` ve `POST /api/notifications`
 
-Veli ve okul yönetimine giden otomatik uyarı kayıtlarını listeler veya yeni acil durum kaydı ekler.
+Veli ve okul yönetimine giden otomatik uyarı kayıtlarını SQLite veritabanından listeler veya yeni acil durum kaydı ekler.
+
+`PATCH /api/students/{student_id}/attendance`
+
+İstek Örneği `{ "attending": false }` gönderildiğinde öğrencinin o günkü yoklama durumunu SQLite veritabanında kalıcı olarak günceller ve bildirim kaydı oluşturur.
+
+`GET /api/emergency/logs`
+
+Acil durum yönlendirme geçmişini ve verilen TOPSIS kararlarını listeler.
+
