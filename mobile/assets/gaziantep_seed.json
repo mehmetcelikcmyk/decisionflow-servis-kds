@@ -1,0 +1,89 @@
+{
+  "city": "Gaziantep",
+  "default_bus_location": {
+    "lat": 37.0812,
+    "lng": 37.3185
+  },
+  "school": {
+    "name": "Gaziantep Anadolu Lisesi",
+    "address": "Şehitkamil Merkez, Gaziantep",
+    "lat": 37.0662,
+    "lng": 37.3833
+  },
+  "students": [
+    { "id": 1, "name": "Ahmet Yılmaz", "stop_name": "İbrahimli 1. Bölge Durağı", "lat": 37.0785, "lng": 37.3264, "attending": true },
+    { "id": 2, "name": "Zeynep Kaya", "stop_name": "Batıkent Meydan Durağı", "lat": 37.0752, "lng": 37.3348, "attending": true },
+    { "id": 3, "name": "Yusuf Demir", "stop_name": "Emek Mahallesi Durağı", "lat": 37.0728, "lng": 37.3435, "attending": true },
+    { "id": 4, "name": "Elif Çelik", "stop_name": "Atatürk Mahallesi Parkı", "lat": 37.0684, "lng": 37.3389, "attending": true },
+    { "id": 5, "name": "Mustafa Aydın", "stop_name": "Güvenevler Kavşağı", "lat": 37.0744, "lng": 37.3522, "attending": true },
+    { "id": 6, "name": "Merve Şahin", "stop_name": "Sanko Park Önü", "lat": 37.0695, "lng": 37.3586, "attending": true },
+    { "id": 7, "name": "Kerem Arslan", "stop_name": "Değirmiçem Durağı", "lat": 37.0668, "lng": 37.3654, "attending": true },
+    { "id": 8, "name": "Defne Koç", "stop_name": "İncilipınar Parkı", "lat": 37.0682, "lng": 37.3721, "attending": true },
+    { "id": 9, "name": "Ömer Faruk Kurt", "stop_name": "Fatih Mahallesi Durağı", "lat": 37.0736, "lng": 37.3642, "attending": true },
+    { "id": 10, "name": "Ecrin Özkan", "stop_name": "Pancarlı Kavşağı", "lat": 37.0761, "lng": 37.3595, "attending": true },
+    { "id": 11, "name": "Berat Yıldız", "stop_name": "Gazi Muhtar Paşa Bulvarı", "lat": 37.0654, "lng": 37.3768, "attending": true },
+    { "id": 12, "name": "Nisa Aksoy", "stop_name": "Kolejtepe Durağı", "lat": 37.0628, "lng": 37.3812, "attending": true }
+  ],
+  "hospitals": [
+    {
+      "id": 1,
+      "name": "Gaziantep Şehir Hastanesi",
+      "district": "Şahinbey",
+      "lat": 37.0185,
+      "lng": 37.3924,
+      "pediatric_er_score": 10,
+      "trauma_score": 10,
+      "allergy_score": 9,
+      "fever_score": 9,
+      "occupancy_percent": 48
+    },
+    {
+      "id": 2,
+      "name": "Gaziantep Üniversitesi Tıp Fakültesi Hastanesi",
+      "district": "Şahinbey",
+      "lat": 37.0376,
+      "lng": 37.3143,
+      "pediatric_er_score": 10,
+      "trauma_score": 9,
+      "allergy_score": 10,
+      "fever_score": 9,
+      "occupancy_percent": 62
+    },
+    {
+      "id": 3,
+      "name": "Şehitkamil Devlet Hastanesi",
+      "district": "Şehitkamil",
+      "lat": 37.0819,
+      "lng": 37.3821,
+      "pediatric_er_score": 8,
+      "trauma_score": 8,
+      "allergy_score": 8,
+      "fever_score": 9,
+      "occupancy_percent": 78
+    },
+    {
+      "id": 4,
+      "name": "Dr. Ersin Arslan Eğitim ve Araştırma Hastanesi",
+      "district": "Şahinbey",
+      "lat": 37.0543,
+      "lng": 37.3792,
+      "pediatric_er_score": 7,
+      "trauma_score": 9,
+      "allergy_score": 8,
+      "fever_score": 8,
+      "occupancy_percent": 82
+    },
+    {
+      "id": 5,
+      "name": "Özel SANKO Üniversitesi Hastanesi",
+      "district": "Şehitkamil",
+      "lat": 37.0679,
+      "lng": 37.3672,
+      "pediatric_er_score": 9,
+      "trauma_score": 8,
+      "allergy_score": 9,
+      "fever_score": 9,
+      "occupancy_percent": 35
+    }
+  ]
+}
