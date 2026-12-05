@@ -39,6 +39,22 @@ class SchoolModel {
   }
 }
 
+enum UserRole { driver, parent }
+
+class DriverProfileModel {
+  const DriverProfileModel({
+    required this.name,
+    required this.plate,
+    required this.phone,
+    required this.schoolPhone,
+  });
+
+  final String name;
+  final String plate;
+  final String phone;
+  final String schoolPhone;
+}
+
 class StudentModel {
   const StudentModel({
     required this.id,
@@ -47,6 +63,14 @@ class StudentModel {
     required this.lat,
     required this.lng,
     required this.attending,
+    this.returnNote,
+    this.absenceScope = 'Tüm Gün',
+    this.boarded = false,
+    this.boardedTime,
+    this.bloodType = 'Bilinmiyor',
+    this.healthTags = const [],
+    this.healthNote = '',
+    this.emergencyContactPhone = '',
   });
 
   final int id;
@@ -55,8 +79,38 @@ class StudentModel {
   final double lat;
   final double lng;
   final bool attending;
+  final String? returnNote;
+  final String absenceScope; // 'Sadece Sabah' veya 'Tüm Gün'
+  final bool boarded;
+  final String? boardedTime;
+  final String bloodType;
+  final List<String> healthTags;
+  final String healthNote;
+  final String emergencyContactPhone;
 
-  StudentModel copyWith({bool? attending}) {
+  /// Servis sistemindeki kayıtlı öğrenci numarası (örn: 1001..1012).
+  String get studentCode => '${1000 + id}';
+
+  /// Servis sisteminde kayıtlı örnek veli telefon numarası.
+  String get parentPhone =>
+      '0532 100 10 ${id.toString().padLeft(2, '0')}';
+
+  bool get hasHealthAlert =>
+      healthTags.isNotEmpty || healthNote.trim().isNotEmpty;
+
+  StudentModel copyWith({
+    bool? attending,
+    String? returnNote,
+    bool clearReturnNote = false,
+    String? absenceScope,
+    bool? boarded,
+    String? boardedTime,
+    bool clearBoardedTime = false,
+    String? bloodType,
+    List<String>? healthTags,
+    String? healthNote,
+    String? emergencyContactPhone,
+  }) {
     return StudentModel(
       id: id,
       name: name,
@@ -64,17 +118,49 @@ class StudentModel {
       lat: lat,
       lng: lng,
       attending: attending ?? this.attending,
+      returnNote: clearReturnNote ? null : (returnNote ?? this.returnNote),
+      absenceScope: absenceScope ?? this.absenceScope,
+      boarded: boarded ?? this.boarded,
+      boardedTime:
+          clearBoardedTime ? null : (boardedTime ?? this.boardedTime),
+      bloodType: bloodType ?? this.bloodType,
+      healthTags: healthTags ?? this.healthTags,
+      healthNote: healthNote ?? this.healthNote,
+      emergencyContactPhone:
+          emergencyContactPhone ?? this.emergencyContactPhone,
     );
   }
 
   factory StudentModel.fromJson(Map<String, dynamic> json) {
+    final id = (json['id'] as num).toInt();
+    // Gerçekçi demo için 1 ve 2 nolu öğrencilere varsayılan sağlık kartı tanımla
+    final defaultBlood = id == 1
+        ? 'A Rh+'
+        : (id == 2 ? '0 Rh+' : 'B Rh+');
+    final defaultTags = id == 1
+        ? const ['Alerji']
+        : (id == 2 ? const ['Astım'] : const <String>[]);
+    final defaultNote = id == 1
+        ? 'Fıstık alerjisi • Çantasında EpiPen bulunuyor'
+        : (id == 2 ? 'Hafif astım • İnhaler sprey yanında' : '');
+    final defaultEmergencyPhone =
+        '0533 210 10 ${id.toString().padLeft(2, '0')}';
+
     return StudentModel(
-      id: (json['id'] as num).toInt(),
+      id: id,
       name: json['name'] as String,
       stopName: (json['stop_name'] ?? json['stop'] ?? '') as String,
       lat: (json['lat'] as num).toDouble(),
       lng: (json['lng'] as num).toDouble(),
       attending: (json['attending'] as bool?) ?? true,
+      bloodType: (json['blood_type'] as String?) ?? defaultBlood,
+      healthTags: (json['health_tags'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          defaultTags,
+      healthNote: (json['health_note'] as String?) ?? defaultNote,
+      emergencyContactPhone:
+          (json['emergency_contact_phone'] as String?) ?? defaultEmergencyPhone,
     );
   }
 

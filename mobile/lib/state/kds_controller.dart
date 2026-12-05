@@ -5,10 +5,9 @@ import '../services/kds_api_service.dart';
 
 /// DecisionFlow mobil uygulamasının ortak durum yöneticisi.
 ///
-/// Şerife'nin geliştirdiği Harita ekranı (Tab 0) ile Elif'in geliştirdiği
-/// Yoklama, Acil Durum, Ne Olurdu ve Bildirim ekranları arasındaki veri akışını
-/// (durak atlama, acil hastane rotası tetikleme, bildirim kayıtları) tek
-/// merkezden yönetir.
+/// Hem Şoför arayüzünü hem de Veli/Öğrenci arayüzünü aynı veri kaynağı
+/// üzerinden senkronize eder. Veli öğrencisinin "bugün gelmeyecek" bilgisini
+/// girdiğinde şoförün yoklama listesi ve rota tasarrufu anında güncellenir.
 class KdsController extends ChangeNotifier {
   KdsController({KdsApiService? apiService})
       : _api = apiService ?? KdsApiService();
@@ -21,9 +20,22 @@ class KdsController extends ChangeNotifier {
   bool isRunningWhatIf = false;
   String? errorMessage;
 
-  int currentTabIndex = 0;
+  // Oturum ve Rol Durumu (Şoför / Veli)
+  UserRole? currentRole;
+  int? loggedInStudentId;
+  final Map<String, String> _activatedParentPasswords = {};
 
-  // Veri kaynağı durumu (Örnek JSON vs Canlı FastAPI)
+  final DriverProfileModel driverProfile = const DriverProfileModel(
+    name: 'Mehmet Kaya',
+    plate: '27 S 1042',
+    phone: '0532 410 27 00',
+    schoolPhone: '0342 321 45 00',
+  );
+
+  int currentTabIndex = 0;
+  int parentTabIndex = 0;
+
+  // Veri kaynağı durumu (Ayarlar içinden yönetilir)
   bool get useLiveBackend => _api.useLiveBackend;
   String get backendUrl => _api.baseUrl;
   bool isConnectedToBackend = false;
@@ -47,8 +59,15 @@ class KdsController extends ChangeNotifier {
 
   // Acil Durum ve TOPSIS
   EmergencyType? selectedEmergencyType;
+  int? selectedEmergencyStudentId;
   EmergencyHospitalResponse? emergencyResponse;
   HospitalRankingItem? activeEmergencyHospital;
+
+  StudentModel? get selectedEmergencyStudent {
+    if (selectedEmergencyStudentId == null) return null;
+    final idx = students.indexWhere((s) => s.id == selectedEmergencyStudentId);
+    return idx == -1 ? null : students[idx];
+  }
 
   // Ne Olurdu (What-If) Analizi
   double weightDuration = 0.45;
@@ -60,12 +79,29 @@ class KdsController extends ChangeNotifier {
 
   // Bildirim Geçmişi
   List<NotificationItemModel> notifications = const [];
-  String notificationFilter = 'tumu'; // 'tumu', 'acil_durum', 'durak_atlama', 'rota_degisimi'
+  String notificationFilter = 'tumu';
   int _localNotificationId = 100;
 
+  bool get isLoggedIn => currentRole != null;
   int get attendingCount => students.where((s) => s.attending).length;
   int get absentCount => students.where((s) => !s.attending).length;
   bool get isEmergencyModeActive => activeEmergencyHospital != null;
+
+  StudentModel? get loggedInStudent {
+    if (loggedInStudentId == null) return null;
+    final idx = students.indexWhere((s) => s.id == loggedInStudentId);
+    return idx == -1 ? null : students[idx];
+  }
+
+  /// Veli/Öğrenci panelinde gösterilecek tahmini durağa varış süresi (dk).
+  double get estimatedPickupMinutesForLoggedInStudent {
+    final student = loggedInStudent;
+    final route = activeRoute;
+    if (student == null || route == null || !student.attending) return 0;
+    final orderIndex = route.orderedStopIds.indexOf(student.id);
+    if (orderIndex == -1) return 6.0;
+    return 3.0 + (orderIndex * 2.2);
+  }
 
   List<StudentModel> get filteredStudents {
     final q = attendanceSearchQuery.trim().toLowerCase();
@@ -83,6 +119,13 @@ class KdsController extends ChangeNotifier {
     if (notificationFilter == 'tumu') return notifications;
     return notifications
         .where((n) => n.category == notificationFilter)
+        .toList();
+  }
+
+  /// Yalnızca veliye görünmesi gereken bildirimler.
+  List<NotificationItemModel> get parentNotifications {
+    return notifications
+        .where((n) => n.target == 'veli' || n.target == 'hepsi')
         .toList();
   }
 
@@ -110,9 +153,110 @@ class KdsController extends ChangeNotifier {
     }
   }
 
+  /// Şoför girişi (kayıtlı servis plakası veya şoför kodu ile).
+  String? loginAsDriver({required String plateOrCode, required String pin}) {
+    final normalized = plateOrCode.replaceAll(' ', '').toUpperCase();
+    final validCodes = {'27S1042', 'SOFOR1', 'SOFOR'};
+    if (!validCodes.contains(normalized)) {
+      return 'Bu plaka veya şoför kodu sistemde kayıtlı değil. (Demo: 27 S 1042)';
+    }
+    if (pin.trim() != '1234') {
+      return 'Şifre hatalı. Lütfen tekrar deneyin. (Demo şifre: 1234)';
+    }
+    currentRole = UserRole.driver;
+    loggedInStudentId = null;
+    currentTabIndex = 0;
+    notifyListeners();
+    return null;
+  }
+
+  /// Veli/Öğrenci girişi — yalnızca servis listesinde kayıtlı öğrenciler girebilir.
+  String? loginAsParent({
+    required String studentCodeOrPhone,
+    required String pin,
+  }) {
+    final student = _findRegisteredStudent(studentCodeOrPhone);
+    if (student == null) {
+      return 'Bu öğrenci numarası veya telefon servis sisteminde kayıtlı değil. '
+          'Sadece okula kayıtlı servis öğrencileri giriş yapabilir.';
+    }
+    final expectedPin =
+        _activatedParentPasswords[student.studentCode] ?? '1234';
+    if (pin.trim() != expectedPin) {
+      return 'Şifre hatalı. İlk kez giriyorsanız "Hesap Doğrula" sekmesinden şifre belirleyebilirsiniz.';
+    }
+    currentRole = UserRole.parent;
+    loggedInStudentId = student.id;
+    parentTabIndex = 0;
+    notifyListeners();
+    return null;
+  }
+
+  /// Kapalı sistem hesap doğrulama (serbest kayıt yerine kayıtlı öğrenci doğrulaması).
+  String? activateRegisteredParent({
+    required String studentCode,
+    required String parentPhone,
+    required String newPin,
+  }) {
+    final cleanCode = studentCode.trim();
+    final cleanPhone = _digitsOnly(parentPhone);
+
+    StudentModel? matched;
+    for (final s in students) {
+      if (s.studentCode == cleanCode &&
+          _digitsOnly(s.parentPhone) == cleanPhone) {
+        matched = s;
+        break;
+      }
+    }
+
+    if (matched == null) {
+      return 'Öğrenci numarası ve veli telefonu servis kayıtlarıyla eşleşmedi. '
+          'Servis listesinde olmayan kişiler kayıt olamaz; lütfen okul yönetimiyle iletişime geçin.';
+    }
+    if (newPin.trim().length < 4) {
+      return 'Lütfen en az 4 karakterli bir şifre belirleyin.';
+    }
+
+    _activatedParentPasswords[matched.studentCode] = newPin.trim();
+    currentRole = UserRole.parent;
+    loggedInStudentId = matched.id;
+    parentTabIndex = 0;
+    notifyListeners();
+    return null;
+  }
+
+  void logout() {
+    currentRole = null;
+    loggedInStudentId = null;
+    currentTabIndex = 0;
+    parentTabIndex = 0;
+    notifyListeners();
+  }
+
+  StudentModel? _findRegisteredStudent(String query) {
+    final clean = query.trim();
+    final digits = _digitsOnly(clean);
+    for (final s in students) {
+      if (s.studentCode == clean ||
+          (digits.isNotEmpty && _digitsOnly(s.parentPhone) == digits)) {
+        return s;
+      }
+    }
+    return null;
+  }
+
+  String _digitsOnly(String input) => input.replaceAll(RegExp(r'[^0-9]'), '');
+
   void setTabIndex(int index) {
     if (index == currentTabIndex) return;
     currentTabIndex = index;
+    notifyListeners();
+  }
+
+  void setParentTabIndex(int index) {
+    if (index == parentTabIndex) return;
+    parentTabIndex = index;
     notifyListeners();
   }
 
@@ -137,31 +281,158 @@ class KdsController extends ChangeNotifier {
     await initialize();
   }
 
-  Future<void> toggleStudentAttendance(int studentId, bool attending) async {
+  Future<void> toggleStudentAttendance(
+    int studentId,
+    bool attending, {
+    String? returnNote,
+    String? absenceScope,
+    bool initiatedByParent = false,
+  }) async {
     final idx = students.indexWhere((s) => s.id == studentId);
     if (idx == -1) return;
 
     final targetStudent = students[idx];
     final updatedList = List<StudentModel>.from(students);
-    updatedList[idx] = targetStudent.copyWith(attending: attending);
+    updatedList[idx] = targetStudent.copyWith(
+      attending: attending,
+      returnNote: attending ? null : (returnNote ?? targetStudent.returnNote),
+      clearReturnNote: attending,
+      absenceScope: absenceScope ?? targetStudent.absenceScope,
+      boarded: attending ? targetStudent.boarded : false,
+      clearBoardedTime: !attending,
+    );
     students = updatedList;
-    hasPendingAttendanceChanges = true;
+    hasPendingAttendanceChanges = !initiatedByParent;
     notifyListeners();
 
     await _api.updateStudentAttendance(studentId, attending);
 
+    final scopeText = absenceScope ?? targetStudent.absenceScope;
+    final returnSuffix = (!attending && returnNote != null && returnNote.isNotEmpty)
+        ? ' ($scopeText • Dönüş: $returnNote).'
+        : '';
     final statusMsg = attending
-        ? '${targetStudent.name} (${targetStudent.stopName}) tekrar servis listesine eklendi.'
-        : '${targetStudent.name} (${targetStudent.stopName}) bugün gelmeyecek olarak işaretlendi.';
+        ? '${targetStudent.name} (${targetStudent.stopName}) servisi kullanacak olarak güncellendi.'
+        : '${targetStudent.name} (${targetStudent.stopName}) bugün gelmeyecek olarak bildirildi.$returnSuffix';
 
     await _recordNotification(
-      target: 'okul_yonetimi',
+      target: initiatedByParent ? 'hepsi' : 'okul_yonetimi',
       category: 'durak_atlama',
       message: statusMsg,
     );
+
+    if (initiatedByParent) {
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    }
   }
 
-  Future<OptimizeRouteResult?> applyAttendanceAndOptimizeRoute() async {
+  Future<void> updateParentReturnNote(
+    int studentId, {
+    String? returnNote,
+    String? absenceScope,
+  }) async {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return;
+
+    final targetStudent = students[idx];
+    final nextReturn = returnNote ?? targetStudent.returnNote ?? 'Yarın Sabah';
+    final nextScope = absenceScope ?? targetStudent.absenceScope;
+
+    final updatedList = List<StudentModel>.from(students);
+    updatedList[idx] = targetStudent.copyWith(
+      attending: false,
+      returnNote: nextReturn,
+      absenceScope: nextScope,
+      boarded: false,
+      clearBoardedTime: true,
+    );
+    students = updatedList;
+    notifyListeners();
+
+    await _recordNotification(
+      target: 'hepsi',
+      category: 'durak_atlama',
+      message:
+          'Veli bildirimi: ${targetStudent.name} ($nextScope yok • Dönüş: $nextReturn).',
+    );
+  }
+
+  /// Şoför yoklamada öğrenciyi "Bindi ✓" olarak işaretler -> veliye anlık bildirim gider.
+  Future<void> toggleStudentBoarded(int studentId) async {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return;
+
+    final targetStudent = students[idx];
+    if (!targetStudent.attending) return;
+
+    final now = DateTime.now();
+    final timeStr =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final nextBoarded = !targetStudent.boarded;
+
+    final updatedList = List<StudentModel>.from(students);
+    updatedList[idx] = targetStudent.copyWith(
+      boarded: nextBoarded,
+      boardedTime: nextBoarded ? timeStr : null,
+      clearBoardedTime: !nextBoarded,
+    );
+    students = updatedList;
+    notifyListeners();
+
+    if (nextBoarded) {
+      await _recordNotification(
+        target: 'veli',
+        category: 'rota_degisimi',
+        message:
+            '${targetStudent.name} saat $timeStr itibarıyla servise bindi (${targetStudent.stopName}).',
+      );
+    }
+  }
+
+  /// Veli öğrencisinin sağlık, alerji, kan grubu ve 2. acil telefon bilgilerini günceller.
+  Future<void> updateStudentHealthInfo({
+    required int studentId,
+    required String bloodType,
+    required List<String> healthTags,
+    required String healthNote,
+    required String emergencyContactPhone,
+  }) async {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return;
+
+    final targetStudent = students[idx];
+    final updatedList = List<StudentModel>.from(students);
+    updatedList[idx] = targetStudent.copyWith(
+      bloodType: bloodType,
+      healthTags: List<String>.from(healthTags),
+      healthNote: healthNote.trim(),
+      emergencyContactPhone: emergencyContactPhone.trim(),
+    );
+    students = updatedList;
+    notifyListeners();
+
+    await _recordNotification(
+      target: 'okul_yonetimi',
+      category: 'rota_degisimi',
+      message:
+          '${targetStudent.name} için sağlık/alerji kartı güncellendi (Kan grubu: $bloodType).',
+    );
+  }
+
+  /// Acil durum ekranında öğrenci seçildiğinde alerjisi varsa otomatik vaka önerir.
+  Future<void> selectEmergencyStudent(int? studentId) async {
+    selectedEmergencyStudentId = studentId;
+    notifyListeners();
+
+    final st = selectedEmergencyStudent;
+    if (st != null && st.healthTags.contains('Alerji')) {
+      await selectEmergencyCase(EmergencyType.alerji);
+    }
+  }
+
+  Future<OptimizeRouteResult?> applyAttendanceAndOptimizeRoute({
+    bool recordSummaryNotification = true,
+  }) async {
     final attendingIds =
         students.where((s) => s.attending).map((s) => s.id).toList();
     if (attendingIds.isEmpty) {
@@ -184,27 +455,28 @@ class KdsController extends ChangeNotifier {
       activeRoute = result;
       hasPendingAttendanceChanges = false;
 
-      if (result.skippedStudentIds.isNotEmpty) {
-        await _recordNotification(
-          target: 'hepsi',
-          category: 'durak_atlama',
-          message:
-              'Rota güncellendi: ${result.skippedStudentIds.length} durak atlandı, '
-              '${result.savedDurationMin.toStringAsFixed(1)} dk ve '
-              '${result.savedFuelLiters.toStringAsFixed(2)} L yakıt tasarrufu sağlandı.',
-        );
-      } else {
-        await _recordNotification(
-          target: 'okul_yonetimi',
-          category: 'rota_degisimi',
-          message:
-              'Tüm ${attendingIds.length} öğrenci için sabah rotası yenilendi '
-              '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
-              '${result.totalDurationMin.toStringAsFixed(1)} dk).',
-        );
+      if (recordSummaryNotification) {
+        if (result.skippedStudentIds.isNotEmpty) {
+          await _recordNotification(
+            target: 'hepsi',
+            category: 'durak_atlama',
+            message:
+                'Rota güncellendi: ${result.skippedStudentIds.length} durak atlandı, '
+                '${result.savedDurationMin.toStringAsFixed(1)} dk ve '
+                '${result.savedFuelLiters.toStringAsFixed(2)} L yakıt tasarrufu sağlandı.',
+          );
+        } else {
+          await _recordNotification(
+            target: 'okul_yonetimi',
+            category: 'rota_degisimi',
+            message:
+                'Tüm ${attendingIds.length} öğrenci için sabah rotası yenilendi '
+                '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
+                '${result.totalDurationMin.toStringAsFixed(1)} dk).',
+          );
+        }
       }
 
-      // Ne olurdu kıyaslamasını da güncel öğrenci listesiyle yenile
       await runWhatIfAnalysis();
       return result;
     } finally {
@@ -244,7 +516,6 @@ class KdsController extends ChangeNotifier {
           'TOPSIS skoru ${hospital.topsisScore.toStringAsFixed(3)}.',
     );
 
-    // Harita sekmesine geç (Şerife'nin harita ekranı bu state'i okuyup kırmızı acil rota çizer)
     currentTabIndex = 0;
     notifyListeners();
   }
@@ -255,7 +526,7 @@ class KdsController extends ChangeNotifier {
     activeEmergencyHospital = null;
 
     await _recordNotification(
-      target: 'okul_yonetimi',
+      target: 'hepsi',
       category: 'rota_degisimi',
       message:
           '$prevName acil yönlendirmesi sonlandırıldı, normal öğrenci toplama rotasına dönüldü.',

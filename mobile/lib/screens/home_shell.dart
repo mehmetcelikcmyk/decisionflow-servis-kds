@@ -8,11 +8,11 @@ import 'map_integration_screen.dart';
 import 'notifications_screen.dart';
 import 'what_if_screen.dart';
 
-/// Uygulamanın 4 sekmeli ana kabuğu (BottomNavigationBar).
+/// Şoför Tarafı 4 Sekmeli Ana Kabuk (BottomNavigationBar).
 ///
-/// 1. Harita Ekranı      -> Şerife'nin geliştirdiği harita bileşeni için hazır yuva
+/// 1. Harita Ekranı      -> Büyük harita alanı + Şerife'nin harita yuvası
 /// 2. Öğrenci Yoklama    -> Gelmeyen öğrenci anahtarı ve tasarruf bandı
-/// 3. Ne Olurdu Analizi  -> Süre, Mesafe, Yoğunluk kaydırma çubukları ve kıyaslama
+/// 3. Ne Olurdu Analizi  -> Görsel rota kıyaslama ve öncelik çubukları
 /// 4. Bildirim Geçmişi   -> Veli ve okul yönetimine giden otomatik uyarılar
 class HomeShell extends StatefulWidget {
   const HomeShell({
@@ -37,7 +37,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   static const _tabTitles = [
-    'DecisionFlow Harita',
+    'Servis Haritası',
     'Öğrenci Yoklama',
     'Ne Olurdu Analizi',
     'Bildirim Geçmişi',
@@ -77,7 +77,7 @@ class _HomeShellState extends State<HomeShell> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Veri Kaynağı Ayarı',
+                    'Sunucu Bağlantı Ayarı',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w800,
@@ -86,24 +86,23 @@ class _HomeShellState extends State<HomeShell> {
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'İlk günlerde sabit örnek JSON verisiyle çevrimdışı çalışabilir, '
-                    'FastAPI sunucusu açıldığında tek anahtarla canlı moda geçebilirsiniz.',
+                    'Canlı FastAPI sunucusuna bağlanmak için bu ayarı açabilirsiniz.',
                     style: TextStyle(
                       fontSize: 13,
                       color: AppTheme.textSecondary,
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text(
-                      'Canlı FastAPI Backend Kullan',
+                      'Canlı Sunucu Bağlantısı',
                       style: TextStyle(fontWeight: FontWeight.w700),
                     ),
                     subtitle: Text(
                       liveSelected
-                          ? 'İstekler FastAPI sunucusuna gönderilir (erişilemezse örnek veriye düşer).'
-                          : 'assets/mock_responses.json ve yerel TOPSIS motoru aktif.',
+                          ? 'Veriler FastAPI sunucusundan alınır.'
+                          : 'Çevrimdışı demo verileri kullanılır.',
                     ),
                     value: liveSelected,
                     onChanged: (v) => setModalState(() => liveSelected = v),
@@ -113,8 +112,8 @@ class _HomeShellState extends State<HomeShell> {
                     controller: urlController,
                     enabled: liveSelected,
                     decoration: const InputDecoration(
-                      labelText: 'FastAPI Sunucu Adresi',
-                      hintText: 'http://127.0.0.1:8000 (Android emülatör: 10.0.2.2)',
+                      labelText: 'Sunucu Adresi',
+                      hintText: 'http://127.0.0.1:8000',
                       border: OutlineInputBorder(),
                     ),
                   ),
@@ -127,7 +126,7 @@ class _HomeShellState extends State<HomeShell> {
                         customUrl: urlController.text,
                       );
                     },
-                    child: const Text('Kaydet ve Yenile'),
+                    child: const Text('Kaydet'),
                   ),
                 ],
               ),
@@ -145,21 +144,6 @@ class _HomeShellState extends State<HomeShell> {
       builder: (context, _) {
         final ctrl = widget.controller;
 
-        if (ctrl.isLoading) {
-          return const Scaffold(
-            body: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 12),
-                  Text('DecisionFlow KDS verileri yükleniyor...'),
-                ],
-              ),
-            ),
-          );
-        }
-
         final pages = [
           widget.mapScreenBuilder != null
               ? widget.mapScreenBuilder!(context, ctrl, _openEmergencyScreen)
@@ -174,63 +158,99 @@ class _HomeShellState extends State<HomeShell> {
 
         return Scaffold(
           appBar: AppBar(
-            title: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            title: Row(
               children: [
-                Text(_tabTitles[ctrl.currentTabIndex]),
-                Text(
-                  ctrl.school.name,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: AppTheme.textSecondary,
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: Image.asset(
+                    'assets/app_logo.png',
+                    width: 34,
+                    height: 34,
+                    fit: BoxFit.cover,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _tabTitles[ctrl.currentTabIndex],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        'GüvenServis • ${ctrl.driverProfile.plate}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
             actions: [
-              // Veri modu göstergesi (Örnek Veri / Canlı API)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: ActionChip(
-                  avatar: Icon(
-                    ctrl.isConnectedToBackend
-                        ? Icons.cloud_done_rounded
-                        : Icons.storage_rounded,
-                    size: 16,
-                    color: ctrl.isConnectedToBackend
-                        ? AppTheme.savingsGreen
-                        : AppTheme.primaryBlue,
+              // Her sekmeden tek tuşla acil durum ekranını açma kısayolu
+              FilledButton.icon(
+                key: const Key('appbar_emergency_button'),
+                onPressed: _openEmergencyScreen,
+                icon: const Icon(Icons.emergency_rounded, size: 17),
+                label: const Text('ACİL'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emergencyRed,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(0, 36),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  textStyle: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w800,
                   ),
-                  label: Text(
-                    ctrl.isConnectedToBackend ? 'Canlı API' : 'Örnek Veri',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  onPressed: _showBackendSettingsSheet,
                 ),
               ),
-              // Her sekmeden tek tuşla acil durum ekranını açma kısayolu
-              Padding(
-                padding: const EdgeInsets.only(right: 12),
-                child: FilledButton.icon(
-                  key: const Key('appbar_emergency_button'),
-                  onPressed: _openEmergencyScreen,
-                  icon: const Icon(Icons.emergency_rounded, size: 18),
-                  label: const Text('ACİL'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.emergencyRed,
-                    foregroundColor: Colors.white,
-                    minimumSize: const Size(0, 38),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    textStyle: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w800,
+              PopupMenuButton<String>(
+                key: const Key('driver_more_menu'),
+                icon: const Icon(Icons.more_vert_rounded),
+                onSelected: (value) {
+                  if (value == 'server') {
+                    _showBackendSettingsSheet();
+                  } else if (value == 'logout') {
+                    ctrl.logout();
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                    value: 'server',
+                    child: Row(
+                      children: [
+                        Icon(Icons.settings_ethernet_rounded, size: 18),
+                        SizedBox(width: 10),
+                        Text('Sunucu Bağlantı Ayarı'),
+                      ],
                     ),
                   ),
-                ),
+                  PopupMenuItem(
+                    value: 'logout',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.logout_rounded,
+                          size: 18,
+                          color: AppTheme.emergencyRed,
+                        ),
+                        SizedBox(width: 10),
+                        Text(
+                          'Çıkış Yap / Rol Değiştir',
+                          style: TextStyle(color: AppTheme.emergencyRed),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -263,8 +283,8 @@ class _HomeShellState extends State<HomeShell> {
                 label: 'Yoklama',
               ),
               const NavigationDestination(
-                icon: Icon(Icons.tune_outlined),
-                selectedIcon: Icon(Icons.tune_rounded),
+                icon: Icon(Icons.compare_arrows_outlined),
+                selectedIcon: Icon(Icons.compare_arrows_rounded),
                 label: 'Ne Olurdu',
               ),
               NavigationDestination(

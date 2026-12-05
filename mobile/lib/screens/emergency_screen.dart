@@ -21,6 +21,7 @@ class EmergencyScreen extends StatelessWidget {
       listenable: controller,
       builder: (context, _) {
         final selectedCase = controller.selectedEmergencyType;
+        final selectedStudent = controller.selectedEmergencyStudent;
         final rankings =
             controller.emergencyResponse?.rankings.take(3).toList() ?? const [];
 
@@ -30,48 +31,138 @@ class EmergencyScreen extends StatelessWidget {
             foregroundColor: Colors.white,
             titleTextStyle: const TextStyle(
               color: Colors.white,
-              fontSize: 18,
+              fontSize: 17.5,
               fontWeight: FontWeight.w800,
             ),
-            title: const Text('Acil Durum Hastane Önerisi'),
+            title: const Text('Acil Durum Önerisi'),
+            actions: [
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: FilledButton.icon(
+                  key: const Key('call_112_button'),
+                  onPressed: () {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        behavior: SnackBarBehavior.floating,
+                        backgroundColor: AppTheme.emergencyRedDark,
+                        content: Text('112 Acil Yardım aranıyor...'),
+                      ),
+                    );
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: AppTheme.emergencyRed,
+                    minimumSize: const Size(0, 36),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                  icon: const Icon(Icons.call_rounded, size: 17),
+                  label: const Text(
+                    '112',
+                    style: TextStyle(fontWeight: FontWeight.w900),
+                  ),
+                ),
+              ),
+            ],
           ),
           body: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Bilgilendirme başlığı
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFF5F5),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: AppTheme.emergencyRed.withValues(alpha: 0.35),
+                // İsteğe bağlı öğrenci seçimi (sağlık & alerji kartı otomatik gelir)
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        DropdownButtonFormField<int?>(
+                          key: const Key('emergency_student_dropdown'),
+                          initialValue: controller.selectedEmergencyStudentId,
+                          isExpanded: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Öğrenci Seç (Sağlık Kartı İçin İsteğe Bağlı)',
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                          items: [
+                            const DropdownMenuItem<int?>(
+                              value: null,
+                              child: Text('Genel Acil Durum'),
+                            ),
+                            ...controller.students.map(
+                              (s) => DropdownMenuItem<int?>(
+                                value: s.id,
+                                child: Text(
+                                  s.hasHealthAlert
+                                      ? '${s.name} • Sağlık Uyarısı'
+                                      : s.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                          onChanged: (id) =>
+                              controller.selectEmergencyStudent(id),
+                        ),
+                        if (selectedStudent != null) ...[
+                          const Divider(height: 16),
+                          Container(
+                            key: const Key('emergency_student_health_summary'),
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFFF5F5),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: AppTheme.emergencyRed
+                                    .withValues(alpha: 0.3),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Kan Grubu: ${selectedStudent.bloodType}'
+                                  '${selectedStudent.healthTags.isNotEmpty ? " • ${selectedStudent.healthTags.join(", ")}" : ""}',
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.emergencyRedDark,
+                                  ),
+                                ),
+                                if (selectedStudent.healthNote.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    selectedStudent.healthNote,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                ],
+                                if (selectedStudent
+                                    .emergencyContactPhone.isNotEmpty) ...[
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Veli Acil Tel: ${selectedStudent.emergencyContactPhone}',
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      color: AppTheme.textSecondary,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
-                  child: const Row(
-                    children: [
-                      Icon(
-                        Icons.medical_services_rounded,
-                        color: AppTheme.emergencyRed,
-                        size: 26,
-                      ),
-                      SizedBox(width: 12),
-                      Expanded(
-                        child: Text(
-                          'Vaka türünü seçin. TOPSIS karar motoru sadece en yakın hastaneyi değil; varış süresi, yoğunluk, çocuk acil ve vaka uyumunu birlikte puanlar.',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: AppTheme.textPrimary,
-                            height: 1.35,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 14),
 
                 const Text(
                   '1. Vaka Türünü Seçin',

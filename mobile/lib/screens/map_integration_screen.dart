@@ -3,13 +3,10 @@ import 'package:flutter/material.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 
-/// 1. Sekme: Harita Entegrasyon Yuvası (Şerife'nin Harita Ekranı için ortak arayüz).
+/// 1. Sekme: Geniş Harita Ekranı (Şerife'nin Harita Katmanı için Entegrasyon Yuvası).
 ///
-/// 5. günde birleştirme yapılırken Şerife'nin OpenStreetMap harita bileşeni
-/// doğrudan `HomeShell(mapScreenBuilder: ...)` üzerinden bu ekranın yerine
-/// bağlanabilir. O zamana kadar üstteki sabit Kırmızı Acil Durum butonunu,
-/// aktif öğrenci rotasını ve acil hastane seçim tetikleyicisini görsel olarak
-/// uçtan uca test etmeyi sağlar.
+/// Alt menü zaten bulunduğu için gereksiz kısayol butonları kaldırıldı ve
+/// harita alanı ekranın neredeyse tamamını kaplayacak şekilde büyütüldü.
 class MapIntegrationScreen extends StatelessWidget {
   const MapIntegrationScreen({
     super.key,
@@ -26,263 +23,229 @@ class MapIntegrationScreen extends StatelessWidget {
     final emergencyHospital = controller.activeEmergencyHospital;
     final isEmergency = emergencyHospital != null;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Üstte sabit büyük Kırmızı Tek Tuş Acil Durum Butonu
-          _OneTapEmergencyCard(
+          // Üstte sabit kompakt Kırmızı Tek Tuş Acil Durum çubuğu
+          _OneTapEmergencyBar(
             isEmergencyActive: isEmergency,
             onPressed: onOpenEmergency,
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
 
-          // Acil hastane yönlendirmesi tetiklendiyse kırmızı canlı rota kartı
+          // Acil yönlendirme aktifse kırmızı özet bandı
           if (isEmergency) ...[
-            _ActiveEmergencyRouteCard(
+            _ActiveEmergencyStrip(
               controller: controller,
               onChangeHospital: onOpenEmergency,
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
           ],
 
-          // Harita Alanı Önizlemesi (Şerife'nin flutter_map katmanı entegrasyon noktası)
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  height: 220,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: isEmergency
-                          ? [
-                              AppTheme.emergencyRed.withValues(alpha: 0.12),
-                              const Color(0xFFFFEBEE),
-                            ]
-                          : [
-                              AppTheme.primaryBlue.withValues(alpha: 0.10),
-                              const Color(0xFFE3F2FD),
-                            ],
+          // Büyütülmüş Ana Harita Alanı (ekranın kalan tüm alanını kaplar)
+          Expanded(
+            child: Card(
+              clipBehavior: Clip.antiAlias,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Container(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: isEmergency
+                              ? [
+                                  AppTheme.emergencyRed.withValues(alpha: 0.12),
+                                  const Color(0xFFFFEBEE),
+                                ]
+                              : [
+                                  AppTheme.primaryBlue.withValues(alpha: 0.09),
+                                  const Color(0xFFE3F2FD),
+                                ],
+                        ),
+                      ),
+                      child: CustomPaint(
+                        painter: _RoutePreviewPainter(
+                          isEmergency: isEmergency,
+                        ),
+                      ),
                     ),
                   ),
-                  child: Stack(
-                    children: [
-                      // Dekoratif koordinat ızgarası
-                      Positioned.fill(
-                        child: CustomPaint(
-                          painter: _RoutePreviewPainter(
-                            isEmergency: isEmergency,
-                          ),
-                        ),
+
+                  // Sol üst rota durum etiketi
+                  Positioned(
+                    top: 12,
+                    left: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
                       ),
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: AppTheme.cardBorder),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                isEmergency
-                                    ? Icons.local_hospital_rounded
-                                    : Icons.map_rounded,
-                                size: 16,
-                                color: isEmergency
-                                    ? AppTheme.emergencyRed
-                                    : AppTheme.primaryBlue,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                isEmergency
-                                    ? 'ACİL HASTANE ROTASI (KIRMIZI)'
-                                    : 'Gaziantep OSM Harita Katmanı',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: isEmergency
-                                      ? AppTheme.emergencyRed
-                                      : AppTheme.textPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.95),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: AppTheme.cardBorder),
                       ),
-                      Center(
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 20),
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.94),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isEmergency
+                                ? Icons.local_hospital_rounded
+                                : Icons.map_rounded,
+                            size: 16,
+                            color: isEmergency
+                                ? AppTheme.emergencyRed
+                                : AppTheme.primaryBlue,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isEmergency
+                                ? 'Acil Hastane Rotası'
+                                : 'Gaziantep Canlı Güzergah',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
                               color: isEmergency
-                                  ? AppTheme.emergencyRed.withValues(alpha: 0.4)
-                                  : AppTheme.primaryBlue.withValues(alpha: 0.3),
+                                  ? AppTheme.emergencyRed
+                                  : AppTheme.textPrimary,
                             ),
                           ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                isEmergency
-                                    ? Icons.emergency_share_rounded
-                                    : Icons.directions_bus_rounded,
-                                size: 32,
-                                color: isEmergency
-                                    ? AppTheme.emergencyRed
-                                    : AppTheme.primaryBlue,
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                isEmergency
-                                    ? 'Hedef: ${emergencyHospital.name}'
-                                    : 'Hedef: ${controller.school.name}',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 14,
-                                  color: AppTheme.textPrimary,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                isEmergency
-                                    ? '${emergencyHospital.polyline.length} rota koordinatı harita bileşenine aktarıldı'
-                                    : 'Şerife harita ekranı (feat/mobile-map) bu yuvaya bağlanacak',
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  color: AppTheme.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Şoför Alt Özet Kartı',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.textSecondary,
+
+                  // Merkez hedef kartı
+                  Center(
+                    child: Container(
+                      margin: const EdgeInsets.symmetric(horizontal: 24),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 14,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.95),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: isEmergency
+                              ? AppTheme.emergencyRed.withValues(alpha: 0.4)
+                              : AppTheme.primaryBlue.withValues(alpha: 0.25),
                         ),
                       ),
-                      const SizedBox(height: 10),
-                      Row(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            isEmergency
+                                ? Icons.emergency_share_rounded
+                                : Icons.directions_bus_rounded,
+                            size: 34,
+                            color: isEmergency
+                                ? AppTheme.emergencyRed
+                                : AppTheme.primaryBlue,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            isEmergency
+                                ? emergencyHospital.name
+                                : controller.school.name,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                              color: AppTheme.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            isEmergency
+                                ? 'Tahmini varış ${emergencyHospital.etaMin.toStringAsFixed(1)} dk • ${emergencyHospital.distanceKm.toStringAsFixed(1)} km'
+                                : '${controller.attendingCount} aktif öğrenci durağı haritada izleniyor',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  // Alt şoför özet bandı (harita üzerinde sade yüzen kart)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.96),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppTheme.cardBorder),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.06),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
                         children: [
                           Expanded(
-                            child: _MiniMetricTile(
-                              label: 'Alınacak Öğrenci',
+                            child: _CompactStat(
+                              icon: Icons.people_alt_rounded,
+                              label: 'Öğrenci',
                               value:
                                   '${controller.attendingCount}/${controller.students.length}',
-                              icon: Icons.people_alt_rounded,
                               color: AppTheme.primaryBlue,
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          Container(
+                            width: 1,
+                            height: 28,
+                            color: AppTheme.cardBorder,
+                          ),
                           Expanded(
-                            child: _MiniMetricTile(
-                              label: 'Kalan Mesafe',
+                            child: _CompactStat(
+                              icon: Icons.route_rounded,
+                              label: 'Mesafe',
                               value: route != null
                                   ? '${route.totalDistanceKm.toStringAsFixed(1)} km'
                                   : '--',
-                              icon: Icons.route_rounded,
                               color: AppTheme.savingsGreen,
                             ),
                           ),
-                          const SizedBox(width: 10),
+                          Container(
+                            width: 1,
+                            height: 28,
+                            color: AppTheme.cardBorder,
+                          ),
                           Expanded(
-                            child: _MiniMetricTile(
-                              label: 'Tahmini Süre',
+                            child: _CompactStat(
+                              icon: Icons.schedule_rounded,
+                              label: 'Varış',
                               value: route != null
                                   ? '${route.totalDurationMin.toStringAsFixed(1)} dk'
                                   : '--',
-                              icon: Icons.schedule_rounded,
                               color: AppTheme.warningAmber,
                             ),
                           ),
                         ],
                       ),
-                      if (route != null && route.summaryText.isNotEmpty) ...[
-                        const SizedBox(height: 12),
-                        Container(
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppTheme.scaffoldBg,
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: Text(
-                            route.summaryText,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: AppTheme.textPrimary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
-          const SizedBox(height: 14),
-
-          // Hızlı KDS Ekran Kısayolları
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => controller.setTabIndex(1),
-                  icon: const Icon(Icons.fact_check_rounded),
-                  label: const Text('Yoklamayı Aç'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => controller.setTabIndex(2),
-                  icon: const Icon(Icons.tune_rounded),
-                  label: const Text('Ne Olurdu Analizi'),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                  ),
-                ),
-              ),
-            ],
           ),
         ],
       ),
@@ -290,8 +253,8 @@ class MapIntegrationScreen extends StatelessWidget {
   }
 }
 
-class _OneTapEmergencyCard extends StatelessWidget {
-  const _OneTapEmergencyCard({
+class _OneTapEmergencyBar extends StatelessWidget {
+  const _OneTapEmergencyBar({
     required this.isEmergencyActive,
     required this.onPressed,
   });
@@ -303,61 +266,36 @@ class _OneTapEmergencyCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: AppTheme.emergencyRed,
-      borderRadius: BorderRadius.circular(18),
-      elevation: 3,
-      shadowColor: AppTheme.emergencyRed.withValues(alpha: 0.35),
+      borderRadius: BorderRadius.circular(14),
+      elevation: 2,
+      shadowColor: AppTheme.emergencyRed.withValues(alpha: 0.3),
       child: InkWell(
         key: const Key('one_tap_emergency_button'),
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(14),
         onTap: onPressed,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: Row(
             children: [
-              Container(
-                width: 48,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: const Icon(
-                  Icons.sos_rounded,
-                  color: Colors.white,
-                  size: 30,
-                ),
-              ),
-              const SizedBox(width: 14),
+              const Icon(Icons.sos_rounded, color: Colors.white, size: 24),
+              const SizedBox(width: 10),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      isEmergencyActive
-                          ? 'ACİL DURUM AKTİF — HASTANEYİ DEĞİŞTİR'
-                          : 'TEK TUŞ ACİL DURUM',
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.3,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      'Vaka seç, TOPSIS puanlı en uygun hastaneye yönlen',
-                      style: TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12.5,
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  isEmergencyActive
+                      ? 'ACİL DURUM AKTİF — HASTANEYİ DEĞİŞTİR'
+                      : 'TEK TUŞ ACİL DURUM • HASTANE ÖNERİSİ',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.2,
+                  ),
                 ),
               ),
               const Icon(
                 Icons.arrow_forward_ios_rounded,
                 color: Colors.white,
-                size: 18,
+                size: 16,
               ),
             ],
           ),
@@ -367,8 +305,8 @@ class _OneTapEmergencyCard extends StatelessWidget {
   }
 }
 
-class _ActiveEmergencyRouteCard extends StatelessWidget {
-  const _ActiveEmergencyRouteCard({
+class _ActiveEmergencyStrip extends StatelessWidget {
+  const _ActiveEmergencyStrip({
     required this.controller,
     required this.onChangeHospital,
   });
@@ -382,98 +320,45 @@ class _ActiveEmergencyRouteCard extends StatelessWidget {
     final caseTitle = controller.selectedEmergencyType?.title ?? 'Acil Vaka';
 
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
         color: const Color(0xFFFFF5F5),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: AppTheme.emergencyRed.withValues(alpha: 0.45),
-          width: 1.5,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Row(
         children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.emergency_rounded,
-                color: AppTheme.emergencyRed,
-                size: 22,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
                   'Acil Yönlendirme Aktif • $caseTitle',
                   style: const TextStyle(
                     color: AppTheme.emergencyRedDark,
                     fontWeight: FontWeight.w800,
-                    fontSize: 14,
+                    fontSize: 12.5,
                   ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppTheme.emergencyRed,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  'TOPSIS ${hospital.topsisScore.toStringAsFixed(3)}',
+                const SizedBox(height: 2),
+                Text(
+                  '${hospital.name} (${hospital.etaMin.toStringAsFixed(1)} dk)',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 11,
+                    fontSize: 13,
                     fontWeight: FontWeight.w700,
+                    color: AppTheme.textPrimary,
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            hospital.name,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              color: AppTheme.textPrimary,
+              ],
             ),
           ),
-          const SizedBox(height: 4),
-          Text(
-            'Tahmini varış ${hospital.etaMin.toStringAsFixed(1)} dk • '
-            '${hospital.distanceKm.toStringAsFixed(1)} km • '
-            'Acil yoğunluk %${hospital.occupancyPercent.toInt()}',
-            style: const TextStyle(
-              fontSize: 13,
-              color: AppTheme.textSecondary,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: onChangeHospital,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppTheme.emergencyRed,
-                    side: const BorderSide(color: AppTheme.emergencyRed),
-                  ),
-                  child: const Text('Alternatif Seç'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: FilledButton(
-                  onPressed: controller.clearEmergencyMode,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.textPrimary,
-                    minimumSize: const Size.fromHeight(40),
-                  ),
-                  child: const Text('Normal Rotaya Dön'),
-                ),
-              ),
-            ],
+          TextButton(
+            onPressed: controller.clearEmergencyMode,
+            child: const Text('Bitir'),
           ),
         ],
       ),
@@ -481,49 +366,47 @@ class _ActiveEmergencyRouteCard extends StatelessWidget {
   }
 }
 
-class _MiniMetricTile extends StatelessWidget {
-  const _MiniMetricTile({
+class _CompactStat extends StatelessWidget {
+  const _CompactStat({
+    required this.icon,
     required this.label,
     required this.value,
-    required this.icon,
     required this.color,
   });
 
+  final IconData icon;
   final String label;
   final String value;
-  final IconData icon;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 18),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              color: AppTheme.textPrimary,
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Icon(icon, color: color, size: 18),
+        const SizedBox(width: 6),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textPrimary,
+              ),
             ),
-          ),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppTheme.textSecondary,
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 10.5,
+                color: AppTheme.textSecondary,
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -538,33 +421,33 @@ class _RoutePreviewPainter extends CustomPainter {
     final gridPaint = Paint()
       ..color = Colors.white.withValues(alpha: 0.45)
       ..strokeWidth = 1;
-    for (double x = 24; x < size.width; x += 36) {
+    for (double x = 28; x < size.width; x += 40) {
       canvas.drawLine(Offset(x, 0), Offset(x, size.height), gridPaint);
     }
-    for (double y = 24; y < size.height; y += 36) {
+    for (double y = 28; y < size.height; y += 40) {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
     final routePaint = Paint()
       ..color = (isEmergency ? AppTheme.emergencyRed : AppTheme.primaryBlue)
           .withValues(alpha: 0.55)
-      ..strokeWidth = 4
+      ..strokeWidth = 4.5
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
 
     final path = Path()
-      ..moveTo(size.width * 0.1, size.height * 0.78)
+      ..moveTo(size.width * 0.12, size.height * 0.78)
       ..quadraticBezierTo(
-        size.width * 0.35,
-        size.height * 0.25,
-        size.width * 0.58,
-        size.height * 0.55,
+        size.width * 0.34,
+        size.height * 0.22,
+        size.width * 0.56,
+        size.height * 0.52,
       )
       ..quadraticBezierTo(
         size.width * 0.78,
-        size.height * 0.80,
-        size.width * 0.9,
-        size.height * 0.24,
+        size.height * 0.76,
+        size.width * 0.88,
+        size.height * 0.22,
       );
     canvas.drawPath(path, routePaint);
   }

@@ -101,6 +101,8 @@ class AttendanceScreen extends StatelessWidget {
                         student.id,
                         value,
                       ),
+                      onToggleBoarded: () =>
+                          controller.toggleStudentBoarded(student.id),
                     );
                   },
                 ),
@@ -309,11 +311,61 @@ class _StudentAttendanceCard extends StatelessWidget {
     required this.student,
     required this.stopOrder,
     required this.onChanged,
+    required this.onToggleBoarded,
   });
 
   final StudentModel student;
   final int? stopOrder;
   final ValueChanged<bool> onChanged;
+  final VoidCallback onToggleBoarded;
+
+  void _showHealthDialog(BuildContext context) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(
+              Icons.medical_information_rounded,
+              color: AppTheme.emergencyRed,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                student.name,
+                style: const TextStyle(fontSize: 17),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Kan Grubu: ${student.bloodType}'),
+            const SizedBox(height: 6),
+            Text(
+              'Durum / Alerji: ${student.healthTags.isEmpty ? "Yok" : student.healthTags.join(", ")}',
+            ),
+            if (student.healthNote.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('Acil İlaç / Not: ${student.healthNote}'),
+            ],
+            if (student.emergencyContactPhone.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text('2. Acil Telefon: ${student.emergencyContactPhone}'),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('Tamam'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -321,96 +373,161 @@ class _StudentAttendanceCard extends StatelessWidget {
 
     return Card(
       color: attending ? Colors.white : const Color(0xFFF8FAFC),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: attending
-                    ? AppTheme.primaryBlue.withValues(alpha: 0.12)
-                    : AppTheme.oldRouteGrey.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: Text(
-                attending && stopOrder != null ? '#$stopOrder' : 'ATLA',
-                style: TextStyle(
-                  fontSize: attending ? 13 : 10,
-                  fontWeight: FontWeight.w800,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: student.hasHealthAlert ? () => _showHealthDialog(context) : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 38,
+                height: 38,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
                   color: attending
-                      ? AppTheme.primaryBlue
-                      : AppTheme.textSecondary,
+                      ? (student.boarded
+                          ? AppTheme.savingsGreen.withValues(alpha: 0.14)
+                          : AppTheme.primaryBlue.withValues(alpha: 0.12))
+                      : AppTheme.oldRouteGrey.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(11),
                 ),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    student.name,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: attending
-                          ? AppTheme.textPrimary
-                          : AppTheme.textSecondary,
-                      decoration:
-                          attending ? null : TextDecoration.lineThrough,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.location_on_outlined,
-                        size: 14,
-                        color: AppTheme.textSecondary,
+                child: student.boarded && attending
+                    ? const Icon(
+                        Icons.check_rounded,
+                        color: AppTheme.savingsGreen,
+                        size: 20,
+                      )
+                    : Text(
+                        attending && stopOrder != null ? '#$stopOrder' : 'ATLA',
+                        style: TextStyle(
+                          fontSize: attending ? 13 : 10,
+                          fontWeight: FontWeight.w800,
+                          color: attending
+                              ? AppTheme.primaryBlue
+                              : AppTheme.textSecondary,
+                        ),
                       ),
-                      const SizedBox(width: 3),
-                      Expanded(
-                        child: Text(
-                          student.stopName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            color: AppTheme.textSecondary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            student.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: attending
+                                  ? AppTheme.textPrimary
+                                  : AppTheme.textSecondary,
+                              decoration: attending
+                                  ? null
+                                  : TextDecoration.lineThrough,
+                            ),
                           ),
+                        ),
+                        if (student.hasHealthAlert) ...[
+                          const SizedBox(width: 6),
+                          const Tooltip(
+                            message: 'Sağlık / Alerji bilgisi için dokunun',
+                            child: Icon(
+                              Icons.medical_information_rounded,
+                              size: 16,
+                              color: AppTheme.emergencyRed,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.location_on_outlined,
+                          size: 14,
+                          color: AppTheme.textSecondary,
+                        ),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            student.stopName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              color: AppTheme.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (!attending &&
+                        student.returnNote != null &&
+                        student.returnNote!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Veli: ${student.absenceScope} yok • ${student.returnNote} dönecek',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.warningAmber,
                         ),
                       ),
                     ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Switch(
-                  key: Key('student_switch_${student.id}'),
-                  value: attending,
-                  activeThumbColor: AppTheme.savingsGreen,
-                  onChanged: onChanged,
+                  ],
                 ),
-                Text(
-                  attending ? 'Geliyor' : 'Gelmeyecek',
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: attending
-                        ? AppTheme.savingsGreen
-                        : AppTheme.warningAmber,
+              ),
+              if (attending) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  key: Key('student_boarded_${student.id}'),
+                  borderRadius: BorderRadius.circular(10),
+                  onTap: onToggleBoarded,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: student.boarded
+                          ? AppTheme.savingsGreen
+                          : AppTheme.scaffoldBg,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: student.boarded
+                            ? AppTheme.savingsGreen
+                            : AppTheme.cardBorder,
+                      ),
+                    ),
+                    child: Text(
+                      student.boarded ? 'Bindi ✓' : 'Bindi',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: student.boarded
+                            ? Colors.white
+                            : AppTheme.textPrimary,
+                      ),
+                    ),
                   ),
                 ),
               ],
-            ),
-          ],
+              const SizedBox(width: 4),
+              Switch(
+                key: Key('student_switch_${student.id}'),
+                value: attending,
+                activeThumbColor: AppTheme.savingsGreen,
+                onChanged: onChanged,
+              ),
+            ],
+          ),
         ),
       ),
     );
