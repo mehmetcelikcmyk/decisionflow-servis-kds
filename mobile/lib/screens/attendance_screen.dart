@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/date_strip.dart';
 
 /// 2. Sekme: Öğrenci Yoklama ve Dinamik Durak Atlama Ekranı.
 ///
@@ -21,11 +22,19 @@ class AttendanceScreen extends StatelessWidget {
 
     return Column(
       children: [
+        // Tek satırlık tarihe dayalı yoklama takvim şeridi
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          child: AttendanceDateStrip(controller: controller),
+        ),
+
         // Tasarruf Bildirim Bandı
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
           child: _SavingsBanner(
             route: route,
+            dateLabel:
+                '${KdsController.formatWeekdayLabel(controller.selectedDate)} (${KdsController.formatShortTurkishDate(controller.selectedDate)})',
             attendingCount: controller.attendingCount,
             totalCount: controller.students.length,
             hasPendingChanges: controller.hasPendingAttendanceChanges,
@@ -94,12 +103,19 @@ class AttendanceScreen extends StatelessWidget {
                     final student = filtered[index];
                     final stopOrder =
                         route?.orderedStopIds.indexOf(student.id) ?? -1;
+                    final dayStatus = controller.getStudentDayStatus(
+                      student.id,
+                      controller.selectedDate,
+                    );
                     return _StudentAttendanceCard(
                       student: student,
+                      dayStatus: dayStatus,
+                      showBoardingButton: controller.isSelectedDateToday,
                       stopOrder: stopOrder >= 0 ? stopOrder + 1 : null,
                       onChanged: (value) => controller.toggleStudentAttendance(
                         student.id,
                         value,
+                        date: controller.selectedDate,
                       ),
                       onToggleBoarded: () =>
                           controller.toggleStudentBoarded(student.id),
@@ -195,12 +211,14 @@ class AttendanceScreen extends StatelessWidget {
 class _SavingsBanner extends StatelessWidget {
   const _SavingsBanner({
     required this.route,
+    required this.dateLabel,
     required this.attendingCount,
     required this.totalCount,
     required this.hasPendingChanges,
   });
 
   final OptimizeRouteResult? route;
+  final String dateLabel;
   final int attendingCount;
   final int totalCount;
   final bool hasPendingChanges;
@@ -235,10 +253,10 @@ class _SavingsBanner extends StatelessWidget {
               Expanded(
                 child: Text(
                   hasSavings
-                      ? 'Dinamik Durak Atlama Tasarrufu'
-                      : 'Aktif Sabah Güzergah Özeti',
+                      ? '$dateLabel • Durak Atlama Tasarrufu'
+                      : '$dateLabel • Güzergah Özeti',
                   style: TextStyle(
-                    fontSize: 14,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w800,
                     color: accent,
                   ),
@@ -309,12 +327,16 @@ class _SavingsBanner extends StatelessWidget {
 class _StudentAttendanceCard extends StatelessWidget {
   const _StudentAttendanceCard({
     required this.student,
+    required this.dayStatus,
+    required this.showBoardingButton,
     required this.stopOrder,
     required this.onChanged,
     required this.onToggleBoarded,
   });
 
   final StudentModel student;
+  final StudentDayStatus dayStatus;
+  final bool showBoardingButton;
   final int? stopOrder;
   final ValueChanged<bool> onChanged;
   final VoidCallback onToggleBoarded;
@@ -369,7 +391,8 @@ class _StudentAttendanceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final attending = student.attending;
+    final attending = dayStatus.attending;
+    final boarded = dayStatus.boarded && showBoardingButton;
 
     return Card(
       color: attending ? Colors.white : const Color(0xFFF8FAFC),
@@ -386,13 +409,13 @@ class _StudentAttendanceCard extends StatelessWidget {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: attending
-                      ? (student.boarded
+                      ? (boarded
                           ? AppTheme.savingsGreen.withValues(alpha: 0.14)
                           : AppTheme.primaryBlue.withValues(alpha: 0.12))
                       : AppTheme.oldRouteGrey.withValues(alpha: 0.2),
                   borderRadius: BorderRadius.circular(11),
                 ),
-                child: student.boarded && attending
+                child: boarded && attending
                     ? const Icon(
                         Icons.check_rounded,
                         color: AppTheme.savingsGreen,
@@ -468,12 +491,10 @@ class _StudentAttendanceCard extends StatelessWidget {
                         ),
                       ],
                     ),
-                    if (!attending &&
-                        student.returnNote != null &&
-                        student.returnNote!.isNotEmpty) ...[
+                    if (!attending) ...[
                       const SizedBox(height: 4),
                       Text(
-                        'Veli: ${student.absenceScope} yok • ${student.returnNote} dönecek',
+                        'Gelmeyecek • ${dayStatus.absenceScope}',
                         style: const TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w700,
@@ -484,7 +505,7 @@ class _StudentAttendanceCard extends StatelessWidget {
                   ],
                 ),
               ),
-              if (attending) ...[
+              if (attending && showBoardingButton) ...[
                 const SizedBox(width: 6),
                 InkWell(
                   key: Key('student_boarded_${student.id}'),
@@ -496,22 +517,22 @@ class _StudentAttendanceCard extends StatelessWidget {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: student.boarded
+                      color: boarded
                           ? AppTheme.savingsGreen
                           : AppTheme.scaffoldBg,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: student.boarded
+                        color: boarded
                             ? AppTheme.savingsGreen
                             : AppTheme.cardBorder,
                       ),
                     ),
                     child: Text(
-                      student.boarded ? 'Bindi ✓' : 'Bindi',
+                      boarded ? 'Bindi ✓' : 'Bindi',
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: student.boarded
+                        color: boarded
                             ? Colors.white
                             : AppTheme.textPrimary,
                       ),

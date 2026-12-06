@@ -5,8 +5,9 @@ import '../theme/app_theme.dart';
 
 /// 1. Sekme: Geniş Harita Ekranı (Şerife'nin Harita Katmanı için Entegrasyon Yuvası).
 ///
-/// Alt menü zaten bulunduğu için gereksiz kısayol butonları kaldırıldı ve
-/// harita alanı ekranın neredeyse tamamını kaplayacak şekilde büyütüldü.
+/// Hem normal rotayı, hem acil hastane rotasını hem de Senaryo ekranından
+/// "Haritada Göster" denildiğinde Eski Rota (kesikli gri) vs Yeni Alternatif
+/// Rota karşılaştırmasını doğrudan harita üzerinde gösterir.
 class MapIntegrationScreen extends StatelessWidget {
   const MapIntegrationScreen({
     super.key,
@@ -22,6 +23,8 @@ class MapIntegrationScreen extends StatelessWidget {
     final route = controller.activeRoute;
     final emergencyHospital = controller.activeEmergencyHospital;
     final isEmergency = emergencyHospital != null;
+    final scenario = controller.mapScenarioOverlay;
+    final isScenarioPreview = !isEmergency && scenario != null;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
@@ -37,14 +40,14 @@ class MapIntegrationScreen extends StatelessWidget {
 
           // Acil yönlendirme aktifse kırmızı özet bandı
           if (isEmergency) ...[
-            _ActiveEmergencyStrip(
-              controller: controller,
-              onChangeHospital: onOpenEmergency,
-            ),
+            _ActiveEmergencyStrip(controller: controller),
+            const SizedBox(height: 10),
+          ] else if (isScenarioPreview) ...[
+            _ScenarioPreviewStrip(controller: controller),
             const SizedBox(height: 10),
           ],
 
-          // Büyütülmüş Ana Harita Alanı (ekranın kalan tüm alanını kaplar)
+          // Büyütülmüş Ana Harita Alanı
           Expanded(
             child: Card(
               clipBehavior: Clip.antiAlias,
@@ -61,15 +64,24 @@ class MapIntegrationScreen extends StatelessWidget {
                                   AppTheme.emergencyRed.withValues(alpha: 0.12),
                                   const Color(0xFFFFEBEE),
                                 ]
-                              : [
-                                  AppTheme.primaryBlue.withValues(alpha: 0.09),
-                                  const Color(0xFFE3F2FD),
-                                ],
+                              : isScenarioPreview
+                                  ? [
+                                      AppTheme.warningAmber
+                                          .withValues(alpha: 0.10),
+                                      const Color(0xFFFFF8E1),
+                                    ]
+                                  : [
+                                      AppTheme.primaryBlue
+                                          .withValues(alpha: 0.09),
+                                      const Color(0xFFE3F2FD),
+                                    ],
                         ),
                       ),
                       child: CustomPaint(
                         painter: _RoutePreviewPainter(
                           isEmergency: isEmergency,
+                          showScenarioComparison: isScenarioPreview,
+                          roadBlocked: controller.mapScenarioRoadBlocked,
                         ),
                       ),
                     ),
@@ -95,17 +107,23 @@ class MapIntegrationScreen extends StatelessWidget {
                           Icon(
                             isEmergency
                                 ? Icons.local_hospital_rounded
-                                : Icons.map_rounded,
+                                : isScenarioPreview
+                                    ? Icons.alt_route_rounded
+                                    : Icons.map_rounded,
                             size: 16,
                             color: isEmergency
                                 ? AppTheme.emergencyRed
-                                : AppTheme.primaryBlue,
+                                : isScenarioPreview
+                                    ? AppTheme.warningAmber
+                                    : AppTheme.primaryBlue,
                           ),
                           const SizedBox(width: 6),
                           Text(
                             isEmergency
                                 ? 'Acil Hastane Rotası'
-                                : 'Gaziantep Canlı Güzergah',
+                                : isScenarioPreview
+                                    ? 'Eski (Gri) vs Alternatif Rota'
+                                    : 'Gaziantep Canlı Güzergah',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
@@ -133,7 +151,11 @@ class MapIntegrationScreen extends StatelessWidget {
                         border: Border.all(
                           color: isEmergency
                               ? AppTheme.emergencyRed.withValues(alpha: 0.4)
-                              : AppTheme.primaryBlue.withValues(alpha: 0.25),
+                              : isScenarioPreview
+                                  ? AppTheme.warningAmber
+                                      .withValues(alpha: 0.45)
+                                  : AppTheme.primaryBlue
+                                      .withValues(alpha: 0.25),
                         ),
                       ),
                       child: Column(
@@ -142,17 +164,23 @@ class MapIntegrationScreen extends StatelessWidget {
                           Icon(
                             isEmergency
                                 ? Icons.emergency_share_rounded
-                                : Icons.directions_bus_rounded,
+                                : isScenarioPreview
+                                    ? Icons.compare_arrows_rounded
+                                    : Icons.directions_bus_rounded,
                             size: 34,
                             color: isEmergency
                                 ? AppTheme.emergencyRed
-                                : AppTheme.primaryBlue,
+                                : isScenarioPreview
+                                    ? AppTheme.warningAmber
+                                    : AppTheme.primaryBlue,
                           ),
                           const SizedBox(height: 8),
                           Text(
                             isEmergency
                                 ? emergencyHospital.name
-                                : controller.school.name,
+                                : isScenarioPreview
+                                    ? '${controller.mapScenarioTitle ?? "Alternatif Senaryo"}'
+                                    : controller.school.name,
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontWeight: FontWeight.w800,
@@ -164,7 +192,9 @@ class MapIntegrationScreen extends StatelessWidget {
                           Text(
                             isEmergency
                                 ? 'Tahmini varış ${emergencyHospital.etaMin.toStringAsFixed(1)} dk • ${emergencyHospital.distanceKm.toStringAsFixed(1)} km'
-                                : '${controller.attendingCount} aktif öğrenci durağı haritada izleniyor',
+                                : isScenarioPreview
+                                    ? 'Yeni süre: ${scenario.scenario.durationMin.toStringAsFixed(1)} dk (${scenario.delta.durationDiffMin >= 0 ? '+' : ''}${scenario.delta.durationDiffMin.toStringAsFixed(1)} dk fark)'
+                                    : '${controller.attendingCount} aktif öğrenci durağı haritada izleniyor',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontSize: 12.5,
@@ -176,7 +206,7 @@ class MapIntegrationScreen extends StatelessWidget {
                     ),
                   ),
 
-                  // Alt şoför özet bandı (harita üzerinde sade yüzen kart)
+                  // Alt şoför özet bandı
                   Positioned(
                     left: 12,
                     right: 12,
@@ -218,9 +248,11 @@ class MapIntegrationScreen extends StatelessWidget {
                             child: _CompactStat(
                               icon: Icons.route_rounded,
                               label: 'Mesafe',
-                              value: route != null
-                                  ? '${route.totalDistanceKm.toStringAsFixed(1)} km'
-                                  : '--',
+                              value: isScenarioPreview
+                                  ? '${scenario.scenario.distanceKm.toStringAsFixed(1)} km'
+                                  : (route != null
+                                      ? '${route.totalDistanceKm.toStringAsFixed(1)} km'
+                                      : '--'),
                               color: AppTheme.savingsGreen,
                             ),
                           ),
@@ -233,9 +265,11 @@ class MapIntegrationScreen extends StatelessWidget {
                             child: _CompactStat(
                               icon: Icons.schedule_rounded,
                               label: 'Varış',
-                              value: route != null
-                                  ? '${route.totalDurationMin.toStringAsFixed(1)} dk'
-                                  : '--',
+                              value: isScenarioPreview
+                                  ? '${scenario.scenario.durationMin.toStringAsFixed(1)} dk'
+                                  : (route != null
+                                      ? '${route.totalDurationMin.toStringAsFixed(1)} dk'
+                                      : '--'),
                               color: AppTheme.warningAmber,
                             ),
                           ),
@@ -306,13 +340,9 @@ class _OneTapEmergencyBar extends StatelessWidget {
 }
 
 class _ActiveEmergencyStrip extends StatelessWidget {
-  const _ActiveEmergencyStrip({
-    required this.controller,
-    required this.onChangeHospital,
-  });
+  const _ActiveEmergencyStrip({required this.controller});
 
   final KdsController controller;
-  final VoidCallback onChangeHospital;
 
   @override
   Widget build(BuildContext context) {
@@ -366,6 +396,66 @@ class _ActiveEmergencyStrip extends StatelessWidget {
   }
 }
 
+class _ScenarioPreviewStrip extends StatelessWidget {
+  const _ScenarioPreviewStrip({required this.controller});
+
+  final KdsController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final sc = controller.mapScenarioOverlay!;
+    return Container(
+      key: const Key('map_scenario_overlay_strip'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppTheme.warningAmber.withValues(alpha: 0.1),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: AppTheme.warningAmber.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.alt_route_rounded,
+            color: AppTheme.warningAmber,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Senaryo Önizleme: ${controller.mapScenarioTitle ?? ""}',
+                  style: const TextStyle(
+                    color: AppTheme.warningAmber,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 12.5,
+                  ),
+                ),
+                Text(
+                  'Süre ${sc.delta.durationDiffMin >= 0 ? '+' : ''}${sc.delta.durationDiffMin.toStringAsFixed(1)} dk • '
+                  'Mesafe ${sc.delta.distanceDiffKm >= 0 ? '+' : ''}${sc.delta.distanceDiffKm.toStringAsFixed(1)} km',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: controller.clearMapScenarioOverlay,
+            child: const Text('Kapat'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _CompactStat extends StatelessWidget {
   const _CompactStat({
     required this.icon,
@@ -412,9 +502,15 @@ class _CompactStat extends StatelessWidget {
 }
 
 class _RoutePreviewPainter extends CustomPainter {
-  const _RoutePreviewPainter({required this.isEmergency});
+  const _RoutePreviewPainter({
+    required this.isEmergency,
+    required this.showScenarioComparison,
+    required this.roadBlocked,
+  });
 
   final bool isEmergency;
+  final bool showScenarioComparison;
+  final bool roadBlocked;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -428,31 +524,96 @@ class _RoutePreviewPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
     }
 
+    final basePath = Path()
+      ..moveTo(size.width * 0.12, size.height * 0.76)
+      ..quadraticBezierTo(
+        size.width * 0.34,
+        size.height * 0.24,
+        size.width * 0.56,
+        size.height * 0.52,
+      )
+      ..quadraticBezierTo(
+        size.width * 0.78,
+        size.height * 0.74,
+        size.width * 0.88,
+        size.height * 0.24,
+      );
+
+    if (showScenarioComparison) {
+      // Eski rota kesikli gri
+      final oldPaint = Paint()
+        ..color = AppTheme.oldRouteGrey
+        ..strokeWidth = 3.5
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+      for (final metric in basePath.computeMetrics()) {
+        double dist = 0;
+        while (dist < metric.length) {
+          final next = (dist + 10).clamp(0.0, metric.length);
+          canvas.drawPath(metric.extractPath(dist, next), oldPaint);
+          dist += 18;
+        }
+      }
+
+      // Alternatif yeni rota canlı turuncu/mavi
+      final altPath = Path()
+        ..moveTo(size.width * 0.12, size.height * 0.76)
+        ..quadraticBezierTo(
+          size.width * 0.30,
+          size.height * 0.14,
+          size.width * 0.62,
+          size.height * 0.22,
+        )
+        ..quadraticBezierTo(
+          size.width * 0.82,
+          size.height * 0.28,
+          size.width * 0.88,
+          size.height * 0.24,
+        );
+      final altPaint = Paint()
+        ..color = AppTheme.warningAmber
+        ..strokeWidth = 4.5
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round;
+      canvas.drawPath(altPath, altPaint);
+
+      if (roadBlocked) {
+        final center = Offset(size.width * 0.52, size.height * 0.48);
+        canvas.drawCircle(
+          center,
+          10,
+          Paint()..color = AppTheme.emergencyRed,
+        );
+        canvas.drawLine(
+          center + const Offset(-4, -4),
+          center + const Offset(4, 4),
+          Paint()
+            ..color = Colors.white
+            ..strokeWidth = 2.2,
+        );
+        canvas.drawLine(
+          center + const Offset(4, -4),
+          center + const Offset(-4, 4),
+          Paint()
+            ..color = Colors.white
+            ..strokeWidth = 2.2,
+        );
+      }
+      return;
+    }
+
     final routePaint = Paint()
       ..color = (isEmergency ? AppTheme.emergencyRed : AppTheme.primaryBlue)
           .withValues(alpha: 0.55)
       ..strokeWidth = 4.5
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
-
-    final path = Path()
-      ..moveTo(size.width * 0.12, size.height * 0.78)
-      ..quadraticBezierTo(
-        size.width * 0.34,
-        size.height * 0.22,
-        size.width * 0.56,
-        size.height * 0.52,
-      )
-      ..quadraticBezierTo(
-        size.width * 0.78,
-        size.height * 0.76,
-        size.width * 0.88,
-        size.height * 0.22,
-      );
-    canvas.drawPath(path, routePaint);
+    canvas.drawPath(basePath, routePaint);
   }
 
   @override
   bool shouldRepaint(covariant _RoutePreviewPainter oldDelegate) =>
-      oldDelegate.isEmergency != isEmergency;
+      oldDelegate.isEmergency != isEmergency ||
+      oldDelegate.showScenarioComparison != showScenarioComparison ||
+      oldDelegate.roadBlocked != roadBlocked;
 }

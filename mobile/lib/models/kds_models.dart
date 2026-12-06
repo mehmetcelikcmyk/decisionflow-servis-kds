@@ -41,6 +41,37 @@ class SchoolModel {
 
 enum UserRole { driver, parent }
 
+/// Bir öğrencinin belirli bir tarihteki yoklama ve biniş kaydı.
+class StudentDayStatus {
+  const StudentDayStatus({
+    this.attending = true,
+    this.absenceScope = 'Tüm Gün',
+    this.boarded = false,
+    this.boardedTime,
+  });
+
+  final bool attending;
+  final String absenceScope; // 'Sadece Sabah' veya 'Tüm Gün'
+  final bool boarded;
+  final String? boardedTime;
+
+  StudentDayStatus copyWith({
+    bool? attending,
+    String? absenceScope,
+    bool? boarded,
+    String? boardedTime,
+    bool clearBoardedTime = false,
+  }) {
+    return StudentDayStatus(
+      attending: attending ?? this.attending,
+      absenceScope: absenceScope ?? this.absenceScope,
+      boarded: boarded ?? this.boarded,
+      boardedTime:
+          clearBoardedTime ? null : (boardedTime ?? this.boardedTime),
+    );
+  }
+}
+
 class DriverProfileModel {
   const DriverProfileModel({
     required this.name,

@@ -39,7 +39,7 @@ class _HomeShellState extends State<HomeShell> {
   static const _tabTitles = [
     'Servis Haritası',
     'Öğrenci Yoklama',
-    'Ne Olurdu Analizi',
+    'Senaryo Analizi',
     'Bildirim Geçmişi',
   ];
 
@@ -285,7 +285,7 @@ class _HomeShellState extends State<HomeShell> {
               const NavigationDestination(
                 icon: Icon(Icons.compare_arrows_outlined),
                 selectedIcon: Icon(Icons.compare_arrows_rounded),
-                label: 'Ne Olurdu',
+                label: 'Senaryo',
               ),
               NavigationDestination(
                 icon: Badge(

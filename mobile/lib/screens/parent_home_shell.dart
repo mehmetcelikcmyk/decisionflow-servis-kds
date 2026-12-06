@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/date_strip.dart';
 
 /// Veli / Öğrenci Tarafı Sade 3 Sekmeli Arayüz.
 ///
@@ -134,29 +135,30 @@ class _ParentTrackingTab extends StatelessWidget {
   final StudentModel student;
 
   static const _scopeOptions = ['Sadece Sabah', 'Tüm Gün'];
-  static const _returnOptions = [
-    'Yarın Sabah',
-    '2 Gün Sonra',
-    'Pazartesi',
-    'Belirsiz',
-  ];
 
   @override
   Widget build(BuildContext context) {
     final eta = controller.estimatedPickupMinutesForLoggedInStudent;
     final emergencyHospital = controller.activeEmergencyHospital;
+    final dayStatus =
+        controller.getStudentDayStatus(student.id, controller.selectedDate);
+    final selectedDateText =
+        '${KdsController.formatWeekdayLabel(controller.selectedDate)} (${KdsController.formatShortTurkishDate(controller.selectedDate)})';
 
     final String statusText;
     final Color statusColor;
-    if (!student.attending) {
-      statusText = 'Bugün durak atlandı (${student.absenceScope})';
+    if (!dayStatus.attending) {
+      statusText = '$selectedDateText • Durak atlandı (${dayStatus.absenceScope})';
       statusColor = AppTheme.warningAmber;
-    } else if (student.boarded) {
-      statusText = 'Öğrenciniz servise bindi (${student.boardedTime ?? ''})';
+    } else if (dayStatus.boarded && controller.isSelectedDateToday) {
+      statusText = 'Öğrenciniz servise bindi (${dayStatus.boardedTime ?? ''})';
       statusColor = AppTheme.savingsGreen;
-    } else {
+    } else if (controller.isSelectedDateToday) {
       statusText = 'Durağınıza tahmini ${eta.toStringAsFixed(0)} dk kaldı';
       statusColor = AppTheme.primaryBlue;
+    } else {
+      statusText = '$selectedDateText • Servisi kullanacak';
+      statusColor = AppTheme.savingsGreen;
     }
 
     return SingleChildScrollView(
@@ -288,7 +290,8 @@ class _ParentTrackingTab extends StatelessWidget {
                                 ],
                               ),
                               child: Icon(
-                                student.boarded
+                                (dayStatus.boarded &&
+                                        controller.isSelectedDateToday)
                                     ? Icons.check_circle_rounded
                                     : Icons.directions_bus_rounded,
                                 size: 32,
@@ -321,13 +324,13 @@ class _ParentTrackingTab extends StatelessWidget {
                   ),
                 ),
 
-                // 3 adımlı çok sade yolculuk çubuğu
-                if (student.attending)
+                // 3 adımlı çok sade yolculuk çubuğu (sadece bugün aktifse)
+                if (dayStatus.attending && controller.isSelectedDateToday)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
                     child: _JourneyProgressStrip(
-                      boarded: student.boarded,
-                      boardedTime: student.boardedTime,
+                      boarded: dayStatus.boarded,
+                      boardedTime: dayStatus.boardedTime,
                     ),
                   ),
 
@@ -378,34 +381,64 @@ class _ParentTrackingTab extends StatelessWidget {
           ),
           const SizedBox(height: 14),
 
-          // Bugün Servisi Kullanacak / Gelmeyecek + Sabah/Tüm Gün + Dönüş Zamanı
+          // Tarihe Dayalı Servis Kullanım Takvimi (Yoklama)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  const Text(
+                    'Tarihe Göre Servis Kullanımı',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  const Text(
+                    'İstediğiniz günü seçip çocuğunuzun o gün servise binip binmeyeceğini bildirin.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: AppTheme.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  AttendanceDateStrip(
+                    controller: controller,
+                    statusDotBuilder: (date) {
+                      final st =
+                          controller.getStudentDayStatus(student.id, date);
+                      return st.attending
+                          ? AppTheme.savingsGreen
+                          : AppTheme.warningAmber;
+                    },
+                  ),
+                  const Divider(height: 22),
+
                   Row(
                     children: [
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Bugün Servisi Kullanacak mı?',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
+                            Text(
+                              '$selectedDateText servisi kullanacak mı?',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w700,
                                 color: AppTheme.textPrimary,
                               ),
                             ),
-                            const SizedBox(height: 3),
+                            const SizedBox(height: 2),
                             Text(
-                              student.attending
-                                  ? 'Öğrenciniz bugün alınacak listesinde.'
-                                  : 'Şoföre gelmeyeceği bildirildi, rota güncellendi.',
+                              dayStatus.attending
+                                  ? 'Alınacak listesinde.'
+                                  : 'Şoföre gelmeyeceği bildirildi.',
                               style: const TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 color: AppTheme.textSecondary,
                               ),
                             ),
@@ -414,13 +447,13 @@ class _ParentTrackingTab extends StatelessWidget {
                       ),
                       Switch(
                         key: const Key('parent_attendance_switch'),
-                        value: student.attending,
+                        value: dayStatus.attending,
                         activeThumbColor: AppTheme.savingsGreen,
                         onChanged: (val) async {
                           await controller.toggleStudentAttendance(
                             student.id,
                             val,
-                            returnNote: val ? null : 'Yarın Sabah',
+                            date: controller.selectedDate,
                             absenceScope: 'Tüm Gün',
                             initiatedByParent: true,
                           );
@@ -433,8 +466,8 @@ class _ParentTrackingTab extends StatelessWidget {
                                   : AppTheme.warningAmber,
                               content: Text(
                                 val
-                                    ? 'Öğrenciniz bugünkü servis listesine eklendi.'
-                                    : 'Gelmeyecek bilgisi şoföre iletildi.',
+                                    ? '$selectedDateText için servis listesine eklendi.'
+                                    : '$selectedDateText için gelmeyecek bilgisi şoföre iletildi.',
                               ),
                             ),
                           );
@@ -443,20 +476,11 @@ class _ParentTrackingTab extends StatelessWidget {
                     ],
                   ),
 
-                  if (!student.attending) ...[
-                    const Divider(height: 22),
-                    const Text(
-                      'Hangi seferde gelmeyecek?',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
+                  if (!dayStatus.attending) ...[
+                    const SizedBox(height: 12),
                     Row(
                       children: _scopeOptions.map((scope) {
-                        final selected = student.absenceScope == scope;
+                        final selected = dayStatus.absenceScope == scope;
                         return Expanded(
                           child: Padding(
                             padding: EdgeInsets.only(
@@ -481,49 +505,14 @@ class _ParentTrackingTab extends StatelessWidget {
                                     : AppTheme.textPrimary,
                               ),
                               onSelected: (_) {
-                                controller.updateParentReturnNote(
+                                controller.updateAbsenceScopeForDate(
                                   student.id,
-                                  absenceScope: scope,
+                                  scope,
+                                  date: controller.selectedDate,
                                 );
                               },
                             ),
                           ),
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 14),
-                    const Text(
-                      'Ne zaman tekrar servise binecek?',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.textPrimary,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _returnOptions.map((option) {
-                        final selected =
-                            (student.returnNote ?? 'Yarın Sabah') == option;
-                        return ChoiceChip(
-                          key: Key('return_option_$option'),
-                          label: Text(option),
-                          selected: selected,
-                          selectedColor: AppTheme.primaryBlue,
-                          labelStyle: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color:
-                                selected ? Colors.white : AppTheme.textPrimary,
-                          ),
-                          onSelected: (_) {
-                            controller.updateParentReturnNote(
-                              student.id,
-                              returnNote: option,
-                            );
-                          },
                         );
                       }).toList(),
                     ),
@@ -969,20 +958,43 @@ class _ParentContactTab extends StatelessWidget {
           ),
           const SizedBox(height: 12),
 
-          // Şoför İletişim Kartı
+          // Şoför İletişim Kartı (Okul Yönetimi Atama Rozeti ile)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Servis Şoförü',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textSecondary,
-                    ),
+                  Row(
+                    children: [
+                      const Text(
+                        'Atanan Servis & Şoför',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppTheme.primaryBlue.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: const Text(
+                          'Okul Yönetimi Ataması',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.primaryBlue,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   const SizedBox(height: 10),
                   Row(

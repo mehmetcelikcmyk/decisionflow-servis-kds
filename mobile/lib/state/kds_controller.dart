@@ -3,11 +3,12 @@ import 'package:flutter/foundation.dart';
 import '../models/kds_models.dart';
 import '../services/kds_api_service.dart';
 
-/// DecisionFlow mobil uygulamasının ortak durum yöneticisi.
+/// DecisionFlow / GüvenServis ortak durum yöneticisi.
 ///
-/// Hem Şoför arayüzünü hem de Veli/Öğrenci arayüzünü aynı veri kaynağı
-/// üzerinden senkronize eder. Veli öğrencisinin "bugün gelmeyecek" bilgisini
-/// girdiğinde şoförün yoklama listesi ve rota tasarrufu anında güncellenir.
+/// - Tarihe dayalı yoklama (`_attendanceByDate`): Veli veya şoför herhangi bir
+///   tarih için gelip gelmeme durumunu güncelleyebilir; iki panel anında senkronize olur.
+/// - 2 adımlı Senaryo Analizi ve Haritada Senaryo Önizleme durumu.
+/// - Kapalı sistem (okul yönetimi atamalı) Şoför & Veli oturum yönetimi.
 class KdsController extends ChangeNotifier {
   KdsController({KdsApiService? apiService})
       : _api = apiService ?? KdsApiService();
@@ -35,7 +36,11 @@ class KdsController extends ChangeNotifier {
   int currentTabIndex = 0;
   int parentTabIndex = 0;
 
-  // Veri kaynağı durumu (Ayarlar içinden yönetilir)
+  // Tarihe dayalı yoklama (YYYY-MM-DD -> {studentId: StudentDayStatus})
+  DateTime selectedDate = _stripTime(DateTime.now());
+  final Map<String, Map<int, StudentDayStatus>> _attendanceByDate = {};
+
+  // Veri kaynağı durumu
   bool get useLiveBackend => _api.useLiveBackend;
   String get backendUrl => _api.baseUrl;
   bool isConnectedToBackend = false;
@@ -63,18 +68,16 @@ class KdsController extends ChangeNotifier {
   EmergencyHospitalResponse? emergencyResponse;
   HospitalRankingItem? activeEmergencyHospital;
 
-  StudentModel? get selectedEmergencyStudent {
-    if (selectedEmergencyStudentId == null) return null;
-    final idx = students.indexWhere((s) => s.id == selectedEmergencyStudentId);
-    return idx == -1 ? null : students[idx];
-  }
-
-  // Ne Olurdu (What-If) Analizi
+  // Senaryo (Ne Olurdu) Analizi & Haritada Önizleme
   double weightDuration = 0.45;
   double weightDistance = 0.30;
   double weightOccupancy = 0.25;
   bool whatIfMainRoadBlocked = true;
+  String activeScenarioTitle = 'Ana Cadde Kapalı';
   WhatIfResponse? whatIfResponse;
+  WhatIfResponse? mapScenarioOverlay;
+  String? mapScenarioTitle;
+  bool mapScenarioRoadBlocked = false;
   List<HospitalRankingItem> whatIfTopsisPreview = const [];
 
   // Bildirim Geçmişi
@@ -83,9 +86,90 @@ class KdsController extends ChangeNotifier {
   int _localNotificationId = 100;
 
   bool get isLoggedIn => currentRole != null;
-  int get attendingCount => students.where((s) => s.attending).length;
-  int get absentCount => students.where((s) => !s.attending).length;
   bool get isEmergencyModeActive => activeEmergencyHospital != null;
+  bool get isSelectedDateToday => isSameDay(selectedDate, DateTime.now());
+
+  static DateTime _stripTime(DateTime d) => DateTime(d.year, d.month, d.day);
+
+  static bool isSameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  static String dateKey(DateTime d) {
+    final m = d.month.toString().padLeft(2, '0');
+    final day = d.day.toString().padLeft(2, '0');
+    return '${d.year}-$m-$day';
+  }
+
+  /// Takvim şeridi için bugünden itibaren 5 gün (+ özel seçilen tarih).
+  List<DateTime> get quickDates {
+    final today = _stripTime(DateTime.now());
+    final list = List<DateTime>.generate(
+      5,
+      (i) => today.add(Duration(days: i)),
+    );
+    if (!list.any((d) => isSameDay(d, selectedDate))) {
+      list.add(selectedDate);
+      list.sort();
+    }
+    return list;
+  }
+
+  static String formatShortTurkishDate(DateTime date) {
+    const months = [
+      'Oca',
+      'Şub',
+      'Mar',
+      'Nis',
+      'May',
+      'Haz',
+      'Tem',
+      'Ağu',
+      'Eyl',
+      'Eki',
+      'Kas',
+      'Ara',
+    ];
+    return '${date.day} ${months[date.month - 1]}';
+  }
+
+  static String formatWeekdayLabel(DateTime date) {
+    final today = _stripTime(DateTime.now());
+    if (isSameDay(date, today)) return 'Bugün';
+    if (isSameDay(date, today.add(const Duration(days: 1)))) return 'Yarın';
+    const days = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
+    return days[date.weekday - 1];
+  }
+
+  StudentDayStatus getStudentDayStatus(int studentId, [DateTime? date]) {
+    final key = dateKey(date ?? selectedDate);
+    final byStudent = _attendanceByDate[key];
+    if (byStudent != null && byStudent.containsKey(studentId)) {
+      return byStudent[studentId]!;
+    }
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx != -1 && isSameDay(date ?? selectedDate, DateTime.now())) {
+      final st = students[idx];
+      return StudentDayStatus(
+        attending: st.attending,
+        absenceScope: st.absenceScope,
+        boarded: st.boarded,
+        boardedTime: st.boardedTime,
+      );
+    }
+    return const StudentDayStatus();
+  }
+
+  int get attendingCount => students
+      .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+      .length;
+
+  int get absentCount => students.length - attendingCount;
+
+  StudentModel? get selectedEmergencyStudent {
+    if (selectedEmergencyStudentId == null) return null;
+    final idx = students.indexWhere((s) => s.id == selectedEmergencyStudentId);
+    return idx == -1 ? null : students[idx];
+  }
 
   StudentModel? get loggedInStudent {
     if (loggedInStudentId == null) return null;
@@ -93,11 +177,11 @@ class KdsController extends ChangeNotifier {
     return idx == -1 ? null : students[idx];
   }
 
-  /// Veli/Öğrenci panelinde gösterilecek tahmini durağa varış süresi (dk).
   double get estimatedPickupMinutesForLoggedInStudent {
     final student = loggedInStudent;
     final route = activeRoute;
-    if (student == null || route == null || !student.attending) return 0;
+    if (student == null || route == null) return 0;
+    if (!getStudentDayStatus(student.id, selectedDate).attending) return 0;
     final orderIndex = route.orderedStopIds.indexOf(student.id);
     if (orderIndex == -1) return 6.0;
     return 3.0 + (orderIndex * 2.2);
@@ -122,7 +206,6 @@ class KdsController extends ChangeNotifier {
         .toList();
   }
 
-  /// Yalnızca veliye görünmesi gereken bildirimler.
   List<NotificationItemModel> get parentNotifications {
     return notifications
         .where((n) => n.target == 'veli' || n.target == 'hepsi')
@@ -144,6 +227,17 @@ class KdsController extends ChangeNotifier {
       whatIfResponse = bundle.initialWhatIf;
       notifications = List<NotificationItemModel>.from(bundle.notifications);
       isConnectedToBackend = bundle.fromBackend;
+
+      final todayKey = dateKey(selectedDate);
+      _attendanceByDate[todayKey] = {
+        for (final s in students)
+          s.id: StudentDayStatus(
+            attending: s.attending,
+            absenceScope: s.absenceScope,
+            boarded: s.boarded,
+            boardedTime: s.boardedTime,
+          ),
+      };
       _refreshWhatIfTopsisPreview();
     } catch (e) {
       errorMessage = 'Veriler yüklenirken sorun oluştu: $e';
@@ -151,6 +245,29 @@ class KdsController extends ChangeNotifier {
       isLoading = false;
       notifyListeners();
     }
+  }
+
+  /// Seçili yoklama tarihini değiştirir ve o güne göre rotayı yeniler.
+  Future<void> selectDate(DateTime date) async {
+    final clean = _stripTime(date);
+    if (isSameDay(clean, selectedDate)) return;
+    selectedDate = clean;
+    _syncStudentsWithSelectedDate();
+    notifyListeners();
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+  }
+
+  void _syncStudentsWithSelectedDate() {
+    students = students.map((s) {
+      final st = getStudentDayStatus(s.id, selectedDate);
+      return s.copyWith(
+        attending: st.attending,
+        absenceScope: st.absenceScope,
+        boarded: st.boarded,
+        boardedTime: st.boardedTime,
+        clearBoardedTime: !st.boarded,
+      );
+    }).toList();
   }
 
   /// Şoför girişi (kayıtlı servis plakası veya şoför kodu ile).
@@ -170,7 +287,7 @@ class KdsController extends ChangeNotifier {
     return null;
   }
 
-  /// Veli/Öğrenci girişi — yalnızca servis listesinde kayıtlı öğrenciler girebilir.
+  /// Veli/Öğrenci girişi — yalnızca okul yönetiminin kaydettiği öğrenciler girebilir.
   String? loginAsParent({
     required String studentCodeOrPhone,
     required String pin,
@@ -178,12 +295,12 @@ class KdsController extends ChangeNotifier {
     final student = _findRegisteredStudent(studentCodeOrPhone);
     if (student == null) {
       return 'Bu öğrenci numarası veya telefon servis sisteminde kayıtlı değil. '
-          'Sadece okula kayıtlı servis öğrencileri giriş yapabilir.';
+          'Sadece okul yönetiminin kaydettiği öğrenciler giriş yapabilir.';
     }
     final expectedPin =
         _activatedParentPasswords[student.studentCode] ?? '1234';
     if (pin.trim() != expectedPin) {
-      return 'Şifre hatalı. İlk kez giriyorsanız "Hesap Doğrula" sekmesinden şifre belirleyebilirsiniz.';
+      return 'Şifre hatalı. İlk kez giriyorsanız "İlk Giriş Doğrula" sekmesinden şifre belirleyebilirsiniz.';
     }
     currentRole = UserRole.parent;
     loggedInStudentId = student.id;
@@ -192,7 +309,7 @@ class KdsController extends ChangeNotifier {
     return null;
   }
 
-  /// Kapalı sistem hesap doğrulama (serbest kayıt yerine kayıtlı öğrenci doğrulaması).
+  /// Kapalı sistem hesap doğrulama.
   String? activateRegisteredParent({
     required String studentCode,
     required String parentPhone,
@@ -281,39 +398,46 @@ class KdsController extends ChangeNotifier {
     await initialize();
   }
 
+  /// Seçili (veya belirtilen) tarih için öğrencinin yoklama durumunu günceller.
   Future<void> toggleStudentAttendance(
     int studentId,
     bool attending, {
-    String? returnNote,
+    DateTime? date,
     String? absenceScope,
     bool initiatedByParent = false,
   }) async {
+    final targetDate = _stripTime(date ?? selectedDate);
     final idx = students.indexWhere((s) => s.id == studentId);
     if (idx == -1) return;
 
     final targetStudent = students[idx];
-    final updatedList = List<StudentModel>.from(students);
-    updatedList[idx] = targetStudent.copyWith(
+    final key = dateKey(targetDate);
+    final dayMap = _attendanceByDate.putIfAbsent(key, () => {});
+    final prev = getStudentDayStatus(studentId, targetDate);
+
+    final nextScope = absenceScope ?? prev.absenceScope;
+    dayMap[studentId] = prev.copyWith(
       attending: attending,
-      returnNote: attending ? null : (returnNote ?? targetStudent.returnNote),
-      clearReturnNote: attending,
-      absenceScope: absenceScope ?? targetStudent.absenceScope,
-      boarded: attending ? targetStudent.boarded : false,
+      absenceScope: nextScope,
+      boarded: attending ? prev.boarded : false,
       clearBoardedTime: !attending,
     );
-    students = updatedList;
-    hasPendingAttendanceChanges = !initiatedByParent;
+
+    if (isSameDay(targetDate, selectedDate)) {
+      _syncStudentsWithSelectedDate();
+      hasPendingAttendanceChanges = !initiatedByParent;
+    }
     notifyListeners();
 
-    await _api.updateStudentAttendance(studentId, attending);
+    if (isSameDay(targetDate, DateTime.now())) {
+      await _api.updateStudentAttendance(studentId, attending);
+    }
 
-    final scopeText = absenceScope ?? targetStudent.absenceScope;
-    final returnSuffix = (!attending && returnNote != null && returnNote.isNotEmpty)
-        ? ' ($scopeText • Dönüş: $returnNote).'
-        : '';
+    final dateText =
+        '${formatWeekdayLabel(targetDate)} (${formatShortTurkishDate(targetDate)})';
     final statusMsg = attending
-        ? '${targetStudent.name} (${targetStudent.stopName}) servisi kullanacak olarak güncellendi.'
-        : '${targetStudent.name} (${targetStudent.stopName}) bugün gelmeyecek olarak bildirildi.$returnSuffix';
+        ? '${targetStudent.name} — $dateText tarihinde servisi kullanacak olarak güncellendi.'
+        : '${targetStudent.name} — $dateText tarihinde gelmeyecek ($nextScope).';
 
     await _recordNotification(
       target: initiatedByParent ? 'hepsi' : 'okul_yonetimi',
@@ -321,70 +445,77 @@ class KdsController extends ChangeNotifier {
       message: statusMsg,
     );
 
-    if (initiatedByParent) {
+    if (initiatedByParent && isSameDay(targetDate, selectedDate)) {
       await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
     }
   }
 
-  Future<void> updateParentReturnNote(
-    int studentId, {
-    String? returnNote,
-    String? absenceScope,
+  Future<void> updateAbsenceScopeForDate(
+    int studentId,
+    String absenceScope, {
+    DateTime? date,
   }) async {
+    final targetDate = _stripTime(date ?? selectedDate);
     final idx = students.indexWhere((s) => s.id == studentId);
     if (idx == -1) return;
 
     final targetStudent = students[idx];
-    final nextReturn = returnNote ?? targetStudent.returnNote ?? 'Yarın Sabah';
-    final nextScope = absenceScope ?? targetStudent.absenceScope;
+    final key = dateKey(targetDate);
+    final dayMap = _attendanceByDate.putIfAbsent(key, () => {});
+    final prev = getStudentDayStatus(studentId, targetDate);
 
-    final updatedList = List<StudentModel>.from(students);
-    updatedList[idx] = targetStudent.copyWith(
+    dayMap[studentId] = prev.copyWith(
       attending: false,
-      returnNote: nextReturn,
-      absenceScope: nextScope,
+      absenceScope: absenceScope,
       boarded: false,
       clearBoardedTime: true,
     );
-    students = updatedList;
+
+    if (isSameDay(targetDate, selectedDate)) {
+      _syncStudentsWithSelectedDate();
+    }
     notifyListeners();
 
+    final dateText = formatShortTurkishDate(targetDate);
     await _recordNotification(
       target: 'hepsi',
       category: 'durak_atlama',
       message:
-          'Veli bildirimi: ${targetStudent.name} ($nextScope yok • Dönüş: $nextReturn).',
+          'Veli bildirimi: ${targetStudent.name} — $dateText için "$absenceScope" gelmeyecek.',
     );
   }
 
-  /// Şoför yoklamada öğrenciyi "Bindi ✓" olarak işaretler -> veliye anlık bildirim gider.
+  /// Şoför seçili tarihte öğrenciyi "Bindi ✓" olarak işaretler.
   Future<void> toggleStudentBoarded(int studentId) async {
     final idx = students.indexWhere((s) => s.id == studentId);
     if (idx == -1) return;
 
-    final targetStudent = students[idx];
-    if (!targetStudent.attending) return;
+    final prev = getStudentDayStatus(studentId, selectedDate);
+    if (!prev.attending) return;
 
     final now = DateTime.now();
     final timeStr =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final nextBoarded = !targetStudent.boarded;
+    final nextBoarded = !prev.boarded;
 
-    final updatedList = List<StudentModel>.from(students);
-    updatedList[idx] = targetStudent.copyWith(
+    final key = dateKey(selectedDate);
+    final dayMap = _attendanceByDate.putIfAbsent(key, () => {});
+    dayMap[studentId] = prev.copyWith(
       boarded: nextBoarded,
       boardedTime: nextBoarded ? timeStr : null,
       clearBoardedTime: !nextBoarded,
     );
-    students = updatedList;
+
+    _syncStudentsWithSelectedDate();
     notifyListeners();
 
     if (nextBoarded) {
+      final st = students[idx];
       await _recordNotification(
         target: 'veli',
         category: 'rota_degisimi',
         message:
-            '${targetStudent.name} saat $timeStr itibarıyla servise bindi (${targetStudent.stopName}).',
+            '${st.name} saat $timeStr itibarıyla servise bindi (${st.stopName}).',
       );
     }
   }
@@ -419,7 +550,6 @@ class KdsController extends ChangeNotifier {
     );
   }
 
-  /// Acil durum ekranında öğrenci seçildiğinde alerjisi varsa otomatik vaka önerir.
   Future<void> selectEmergencyStudent(int? studentId) async {
     selectedEmergencyStudentId = studentId;
     notifyListeners();
@@ -433,8 +563,10 @@ class KdsController extends ChangeNotifier {
   Future<OptimizeRouteResult?> applyAttendanceAndOptimizeRoute({
     bool recordSummaryNotification = true,
   }) async {
-    final attendingIds =
-        students.where((s) => s.attending).map((s) => s.id).toList();
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
     if (attendingIds.isEmpty) {
       errorMessage = 'Rota hesaplamak için en az bir öğrenci seçili olmalıdır.';
       notifyListeners();
@@ -456,12 +588,13 @@ class KdsController extends ChangeNotifier {
       hasPendingAttendanceChanges = false;
 
       if (recordSummaryNotification) {
+        final dayTag = formatShortTurkishDate(selectedDate);
         if (result.skippedStudentIds.isNotEmpty) {
           await _recordNotification(
             target: 'hepsi',
             category: 'durak_atlama',
             message:
-                'Rota güncellendi: ${result.skippedStudentIds.length} durak atlandı, '
+                '$dayTag rotası güncellendi: ${result.skippedStudentIds.length} durak atlandı, '
                 '${result.savedDurationMin.toStringAsFixed(1)} dk ve '
                 '${result.savedFuelLiters.toStringAsFixed(2)} L yakıt tasarrufu sağlandı.',
           );
@@ -470,7 +603,7 @@ class KdsController extends ChangeNotifier {
             target: 'okul_yonetimi',
             category: 'rota_degisimi',
             message:
-                'Tüm ${attendingIds.length} öğrenci için sabah rotası yenilendi '
+                '$dayTag için tüm ${attendingIds.length} öğrenciyle rota oluşturuldu '
                 '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
                 '${result.totalDurationMin.toStringAsFixed(1)} dk).',
           );
@@ -502,9 +635,10 @@ class KdsController extends ChangeNotifier {
     }
   }
 
-  /// Hastane seçilince harita sekmesine acil rota çizdirme tetikleyicisi.
   Future<void> startEmergencyNavigation(HospitalRankingItem hospital) async {
     activeEmergencyHospital = hospital;
+    mapScenarioOverlay = null;
+    mapScenarioTitle = null;
     final caseName = selectedEmergencyType?.title ?? 'Acil Vaka';
 
     await _recordNotification(
@@ -539,18 +673,22 @@ class KdsController extends ChangeNotifier {
     double? distance,
     double? occupancy,
     bool? mainRoadBlocked,
+    String? scenarioTitle,
   }) {
     if (duration != null) weightDuration = duration;
     if (distance != null) weightDistance = distance;
     if (occupancy != null) weightOccupancy = occupancy;
     if (mainRoadBlocked != null) whatIfMainRoadBlocked = mainRoadBlocked;
+    if (scenarioTitle != null) activeScenarioTitle = scenarioTitle;
     _refreshWhatIfTopsisPreview();
     notifyListeners();
   }
 
   Future<void> runWhatIfAnalysis() async {
-    final attendingIds =
-        students.where((s) => s.attending).map((s) => s.id).toList();
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
     if (attendingIds.isEmpty) return;
 
     isRunningWhatIf = true;
@@ -572,6 +710,23 @@ class KdsController extends ChangeNotifier {
       isRunningWhatIf = false;
       notifyListeners();
     }
+  }
+
+  /// Senaryo analiz sonucunu ana Harita sekmesinde görselleştirir.
+  void showWhatIfOnMap() {
+    if (whatIfResponse == null) return;
+    mapScenarioOverlay = whatIfResponse;
+    mapScenarioTitle = activeScenarioTitle;
+    mapScenarioRoadBlocked = whatIfMainRoadBlocked;
+    currentTabIndex = 0;
+    notifyListeners();
+  }
+
+  void clearMapScenarioOverlay() {
+    mapScenarioOverlay = null;
+    mapScenarioTitle = null;
+    mapScenarioRoadBlocked = false;
+    notifyListeners();
   }
 
   void _refreshWhatIfTopsisPreview() {

@@ -16,15 +16,15 @@ Bu klasör, **GİBTÜ Karar Destek Sistemleri (Grup 5 • DecisionFlow)** projes
 ### 2. Şoför Paneli (`lib/screens/home_shell.dart`) — 4 Sekme
 1. **Harita (`lib/screens/map_integration_screen.dart`):**
    - Üstte sabit **Tek Tuş Acil Durum** çubuğu, tam boy geniş harita alanı ve altta sade şoför özet bandı (`Öğrenci sayısı`, `Mesafe`, `Tahmini varış`).
+   - Senaryo ekranından **"Haritada Göster"** denildiğinde kesikli gri Eski Rota ile canlı Yeni Alternatif Rotayı doğrudan harita üzerinde önizler.
    - Şerife'nin `feat/mobile-map` dalındaki OpenStreetMap katmanı `HomeShell(mapScreenBuilder: ...)` yuvasına doğrudan bağlanabilir.
 2. **Yoklama (`lib/screens/attendance_screen.dart`):**
-   - Üstte **Dinamik Durak Atlama Tasarruf Bandı** (kazanılan dakika ve yakıt litresi).
-   - Her öğrenci için tek dokunuşla **Geliyor / Gelmeyecek** anahtarı, **`Bindi ✓`** işareti (veliye anlık bildirim gider) ve sağlık notu olan öğrencilerde dokunulabilir kırmızı **Sağlık/Alerji ikonu**.
-   - Veli tarafından girilen *"Sadece Sabah / Tüm Gün yok • ... dönecek"* bilgisi otomatik görünür.
-3. **Ne Olurdu Analizi (`lib/screens/what_if_screen.dart`):**
-   - Hızlı senaryo kartları (`Normal Gün`, `Ana Cadde Kapalı`, `Hızlı Varış`, `Yakıt Tasarrufu`).
-   - **Eski Rota vs Yeni Rota** görsel karşılaştırma çubukları (Süre, Mesafe, Yakıt/Maliyet) ve KDS karar önerisi.
-   - 3 kriter öncelik kaydırma çubuğu (`Süre`, `Mesafe`, `Yoğunluk`), yol engeli anahtarı ve açılır-kapanır TOPSIS hastane sıralaması önizlemesi.
+   - Üstte tek satırlık **Tarihe Dayalı Takvim Şeridi** (`Bugün`, `Yarın`, sonraki günler + takvim seçici) ve o güne özel **Dinamik Durak Atlama Tasarruf Bandı**.
+   - Her öğrenci için tek dokunuşla **Geliyor / Gelmeyecek** anahtarı, bugün için **`Bindi ✓`** işareti ve sağlık notu olan öğrencilerde dokunulabilir kırmızı **Sağlık/Alerji ikonu**.
+3. **Senaryo Analizi (`lib/screens/what_if_screen.dart`):**
+   - 2 adımlı sade ve animasyonlu akış:
+     - **1. Adım:** Sadece durum seçimi (`Ana Cadde Kapalı`, `Yoğun Sabah Trafiği`, `Özel Öncelik` + açılır 3 ağırlık çubuğu) ve **`Analizi Başlat`** butonu.
+     - **2. Adım:** Kısa hesaplama animasyonu sonrası mini görsel rota karşılaştırması (kesikli gri Eski vs canlı Yeni), 3 büyük özet kutusu (`Süre`, `Mesafe`, `Maliyet`), tek cümle öneri ve **`Haritada Göster`** butonu.
 4. **Bildirimler (`lib/screens/notifications_screen.dart`):**
    - Acil durum, durak atlama ve rota değişimlerinde otomatik oluşan saat damgalı bildirim geçmişi ve kategori filtreleri.
 5. **Tek Tuş Acil Durum (`lib/screens/emergency_screen.dart`):**
@@ -34,9 +34,9 @@ Bu klasör, **GİBTÜ Karar Destek Sistemleri (Grup 5 • DecisionFlow)** projes
 ---
 
 ### 3. Veli / Öğrenci Paneli (`lib/screens/parent_home_shell.dart`) — 3 Sekme
-1. **Servis Takip:** Canlı servis konumu, tahmini durağa varış süresi, 3 adımlı yolculuk çubuğu (`Yola Çıktı → Servise Bindi → Okula Ulaştı`), **Bugün Servisi Kullanacak / Gelmeyecek** anahtarı, **Sadece Sabah / Tüm Gün** seçimi ve **Ne zaman tekrar binecek?** bilgisi.
+1. **Servis Takip:** Canlı servis konumu, tahmini durağa varış süresi, 3 adımlı yolculuk çubuğu (`Yola Çıktı → Servise Bindi → Okula Ulaştı`) ve **Tarihe Dayalı Servis Kullanım Takvimi** (istediği günü seçip **Geliyor / Gelmeyecek** ve **Sadece Sabah / Tüm Gün** işaretleme).
 2. **Bildirimlerim:** Yalnızca veliyi ilgilendiren otomatik servis, biniş ve acil durum uyarıları.
-3. **İletişim & Bilgiler:** Düzenlenebilir **Sağlık & Alerji Kartı** (kan grubu, alerji/kronik durumlar, acil ilaç notu, 2. acil telefon), şoför iletişim kartı (`Ara / Mesaj`), okul yönetimi telefonu ve çıkış/hesap değiştirme.
+3. **İletişim & Bilgiler:** Düzenlenebilir **Sağlık & Alerji Kartı**, **Okul Yönetimi Ataması** rozetli şoför iletişim kartı (`Ara / Mesaj`), okul yönetimi telefonu ve çıkış/hesap değiştirme.
 
 ---
 

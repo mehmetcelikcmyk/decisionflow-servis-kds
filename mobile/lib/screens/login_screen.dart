@@ -207,18 +207,18 @@ class _LoginScreenState extends State<LoginScreen> {
                                     AppTheme.primaryBlue.withValues(alpha: 0.07),
                                 borderRadius: BorderRadius.circular(12),
                               ),
-                              child: const Row(
+                              child: Row(
                                 children: [
-                                  Icon(
+                                  const Icon(
                                     Icons.verified_user_outlined,
                                     size: 20,
                                     color: AppTheme.primaryBlue,
                                   ),
-                                  SizedBox(width: 10),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      'Güvenlik gereği yalnızca okul servis sisteminde kayıtlı öğrenciler giriş yapabilir.',
-                                      style: TextStyle(
+                                      'Yalnızca okul yönetiminin servis sistemine kaydettiği öğrenciler girebilir; atanan servis (${widget.controller.driverProfile.plate}) ve şoför otomatik eşleşir.',
+                                      style: const TextStyle(
                                         fontSize: 12,
                                         color: AppTheme.textPrimary,
                                         height: 1.35,

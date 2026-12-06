@@ -1,64 +1,557 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 
-/// 3. Sekme: Sade ve Görsel Ne Olurdu (What-If) Senaryo Kıyaslama Ekranı.
+enum _ScenarioPreset { roadBlocked, heavyTraffic, custom }
+
+/// 3. Sekme: 2 Adımlı, Animasyonlu ve Harita Bağlantılı Senaryo (Ne Olurdu?) Ekranı.
 ///
-/// Tek bakışta anlaşılacak şekilde:
-/// 1) Hızlı senaryo seçimi (Normal Gün / Ana Cadde Kapalı / Yoğun Trafik / Hızlı Varış)
-/// 2) Mevcut Rota vs Yeni Senaryo görsel karşılaştırma çubukları (Süre, Mesafe, Yakıt/Maliyet)
-/// 3) Net KDS karar önerisi
-/// 4) 3 anlaşılır öncelik kaydırma çubuğu (Süre, Mesafe, Yoğunluk)
-/// 5) İsteğe bağlı açılır TOPSIS hastane sıralaması önizlemesi
-class WhatIfScreen extends StatelessWidget {
+/// 1. Adım (Seçim): Sadece "Hangi durumu test etmek istiyorsun?" + Analizi Başlat.
+/// 2. Adım (Animasyon → Sonuç): Mini rota haritası (eski vs yeni), 3 büyük
+///    özet kutu (Süre, Mesafe, Maliyet), tek cümle öneri ve "Haritada Göster".
+class WhatIfScreen extends StatefulWidget {
   const WhatIfScreen({super.key, required this.controller});
 
   final KdsController controller;
 
   @override
+  State<WhatIfScreen> createState() => _WhatIfScreenState();
+}
+
+class _WhatIfScreenState extends State<WhatIfScreen> {
+  _ScenarioPreset _selectedPreset = _ScenarioPreset.roadBlocked;
+  bool _showSliders = false;
+  bool _isAnimating = false;
+  bool _showResult = false;
+
+  void _selectPreset(_ScenarioPreset preset) {
+    setState(() {
+      _selectedPreset = preset;
+      if (preset == _ScenarioPreset.custom) {
+        _showSliders = true;
+      }
+    });
+
+    switch (preset) {
+      case _ScenarioPreset.roadBlocked:
+        widget.controller.updateWhatIfParameters(
+          duration: 0.40,
+          distance: 0.25,
+          occupancy: 0.35,
+          mainRoadBlocked: true,
+          scenarioTitle: 'Ana Cadde Kapalı',
+        );
+      case _ScenarioPreset.heavyTraffic:
+        widget.controller.updateWhatIfParameters(
+          duration: 0.30,
+          distance: 0.20,
+          occupancy: 0.50,
+          mainRoadBlocked: false,
+          scenarioTitle: 'Yoğun Sabah Trafiği',
+        );
+      case _ScenarioPreset.custom:
+        widget.controller.updateWhatIfParameters(
+          scenarioTitle: 'Özel Öncelik Senaryosu',
+        );
+    }
+  }
+
+  Future<void> _startAnalysis() async {
+    setState(() {
+      _isAnimating = true;
+      _showResult = false;
+    });
+
+    await Future.wait([
+      widget.controller.runWhatIfAnalysis(),
+      Future<void>.delayed(const Duration(milliseconds: 550)),
+    ]);
+
+    if (!mounted) return;
+    setState(() {
+      _isAnimating = false;
+      _showResult = true;
+    });
+  }
+
+  void _resetToSelection() {
+    setState(() {
+      _showResult = false;
+      _isAnimating = false;
+    });
+  }
+
+  void _showTopsisModal(BuildContext context) {
+    final items = widget.controller.whatIfTopsisPreview;
+    showModalBottomSheet<void>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Ağırlıkların Acil Hastane Sıralamasına Etkisi',
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Seçtiğiniz Süre / Mesafe / Yoğunluk öncelikleriyle TOPSIS ilk 3 hastane puanı:',
+              style: TextStyle(fontSize: 12.5, color: AppTheme.textSecondary),
+            ),
+            const SizedBox(height: 14),
+            ...items.asMap().entries.map((entry) {
+              final rank = entry.key + 1;
+              final h = entry.value;
+              return ListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: rank == 1
+                      ? AppTheme.savingsGreen
+                      : AppTheme.primaryBlue.withValues(alpha: 0.14),
+                  child: Text(
+                    '$rank',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                      color: rank == 1 ? Colors.white : AppTheme.primaryBlue,
+                    ),
+                  ),
+                ),
+                title: Text(
+                  h.name,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                subtitle: Text(
+                  '${h.etaMin.toStringAsFixed(1)} dk • Yoğunluk %${h.occupancyPercent.toInt()}',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                trailing: Text(
+                  h.topsisScore.toStringAsFixed(3),
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.savingsGreen,
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final totalW = controller.weightDuration +
-        controller.weightDistance +
-        controller.weightOccupancy;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      child: _isAnimating
+          ? _buildLoadingAnimation()
+          : (_showResult && widget.controller.whatIfResponse != null)
+              ? _buildResultView(context, widget.controller.whatIfResponse!)
+              : _buildSelectionStep(),
+    );
+  }
+
+  Widget _buildSelectionStep() {
+    final ctrl = widget.controller;
+    final totalW =
+        ctrl.weightDuration + ctrl.weightDistance + ctrl.weightOccupancy;
     final durPct =
-        totalW > 0 ? ((controller.weightDuration / totalW) * 100).round() : 34;
+        totalW > 0 ? ((ctrl.weightDuration / totalW) * 100).round() : 34;
     final distPct =
-        totalW > 0 ? ((controller.weightDistance / totalW) * 100).round() : 33;
+        totalW > 0 ? ((ctrl.weightDistance / totalW) * 100).round() : 33;
     final occPct = (100 - durPct - distPct).clamp(0, 100);
 
-    final result = controller.whatIfResponse;
-
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+      key: const ValueKey('scenario_step_select'),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 28),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Anlaşılır 1 cümlelik özet başlık
+          const Text(
+            'Hangi durumu test etmek istiyorsun?',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Bir senaryo seçip analizi başlattığınızda eski ve yeni rota farkı görsel olarak hazırlanır.',
+            style: TextStyle(
+              fontSize: 13,
+              color: AppTheme.textSecondary,
+              height: 1.35,
+            ),
+          ),
+          const SizedBox(height: 18),
+
+          _ScenarioChoiceCard(
+            cardKey: const Key('preset_road_blocked'),
+            icon: Icons.warning_amber_rounded,
+            accent: AppTheme.emergencyRed,
+            title: 'Ana Cadde Kapalı',
+            subtitle: 'Yol çalışması veya kaza varsa alternatif rota ne kadar uzar?',
+            selected: _selectedPreset == _ScenarioPreset.roadBlocked,
+            onTap: () => _selectPreset(_ScenarioPreset.roadBlocked),
+          ),
+          const SizedBox(height: 10),
+          _ScenarioChoiceCard(
+            cardKey: const Key('preset_heavy_traffic'),
+            icon: Icons.traffic_rounded,
+            accent: AppTheme.warningAmber,
+            title: 'Yoğun Sabah Trafiği',
+            subtitle: 'Trafik yoğunluğu artarsa okula varış süresi nasıl etkilenir?',
+            selected: _selectedPreset == _ScenarioPreset.heavyTraffic,
+            onTap: () => _selectPreset(_ScenarioPreset.heavyTraffic),
+          ),
+          const SizedBox(height: 10),
+          _ScenarioChoiceCard(
+            cardKey: const Key('preset_custom'),
+            icon: Icons.tune_rounded,
+            accent: AppTheme.primaryBlue,
+            title: 'Özel Öncelik Belirle',
+            subtitle: 'Süre, mesafe ve yoğunluk ağırlıklarını kendin ayarla.',
+            selected: _selectedPreset == _ScenarioPreset.custom,
+            onTap: () => _selectPreset(_ScenarioPreset.custom),
+          ),
+          const SizedBox(height: 14),
+
+          // İsteğe bağlı açılan 3 öncelik kaydırma çubuğu (kalabalık yapmaz)
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  key: const Key('toggle_sliders_tile'),
+                  dense: true,
+                  leading: const Icon(
+                    Icons.tune_rounded,
+                    size: 20,
+                    color: AppTheme.primaryBlue,
+                  ),
+                  title: const Text(
+                    'Öncelik Ağırlıkları (Süre • Mesafe • Yoğunluk)',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'Süre %$durPct • Mesafe %$distPct • Yoğunluk %$occPct',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                  trailing: Icon(
+                    _showSliders
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                  ),
+                  onTap: () => setState(() => _showSliders = !_showSliders),
+                ),
+                if (_showSliders)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: Column(
+                      children: [
+                        const Divider(height: 10),
+                        _SliderRow(
+                          sliderKey: const Key('slider_duration'),
+                          label: 'Süre (Hızlı Varış)',
+                          percent: durPct,
+                          value: ctrl.weightDuration,
+                          color: AppTheme.primaryBlue,
+                          onChanged: (v) =>
+                              ctrl.updateWhatIfParameters(duration: v),
+                        ),
+                        _SliderRow(
+                          sliderKey: const Key('slider_distance'),
+                          label: 'Mesafe (Yakıt Tasarrufu)',
+                          percent: distPct,
+                          value: ctrl.weightDistance,
+                          color: AppTheme.savingsGreen,
+                          onChanged: (v) =>
+                              ctrl.updateWhatIfParameters(distance: v),
+                        ),
+                        _SliderRow(
+                          sliderKey: const Key('slider_occupancy'),
+                          label: 'Yoğunluk (Trafikten Kaçın)',
+                          percent: occPct,
+                          value: ctrl.weightOccupancy,
+                          color: AppTheme.warningAmber,
+                          onChanged: (v) =>
+                              ctrl.updateWhatIfParameters(occupancy: v),
+                        ),
+                        SwitchListTile(
+                          key: const Key('what_if_road_block_switch'),
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          title: const Text(
+                            'Ana Cadde Kapalı Olsun',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          value: ctrl.whatIfMainRoadBlocked,
+                          activeThumbColor: AppTheme.emergencyRed,
+                          onChanged: (val) => ctrl.updateWhatIfParameters(
+                            mainRoadBlocked: val,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            key: const Key('start_what_if_analysis_button'),
+            onPressed: _startAnalysis,
+            icon: const Icon(Icons.play_arrow_rounded, size: 24),
+            label: const Text('Analizi Başlat'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoadingAnimation() {
+    return Center(
+      key: const ValueKey('scenario_step_loading'),
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: AppTheme.primaryBlue.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Padding(
+                padding: EdgeInsets.all(18),
+                child: CircularProgressIndicator(strokeWidth: 3.5),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Text(
+              '${widget.controller.activeScenarioTitle} hesaplanıyor...',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Eski rota ile alternatif güzergah süre, mesafe ve yakıt açısından kıyaslanıyor.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 13,
+                color: AppTheme.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildResultView(BuildContext context, WhatIfResponse result) {
+    final hasDelay = result.delta.durationDiffMin > 3.5;
+    final accent = hasDelay ? AppTheme.warningAmber : AppTheme.savingsGreen;
+
+    return SingleChildScrollView(
+      key: const ValueKey('scenario_step_result'),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Üst başlık + seçili senaryo etiketi
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.controller.activeScenarioTitle,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.textPrimary,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('reset_scenario_button'),
+                onPressed: _resetToSelection,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Değiştir'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+
+          // Mini Görsel Harita Önizlemesi (Kesikli Gri Eski vs Canlı Yeni Rota)
+          Card(
+            key: const Key('what_if_comparison_card'),
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 145,
+                  width: double.infinity,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          AppTheme.primaryBlue.withValues(alpha: 0.08),
+                          const Color(0xFFFFF8E1),
+                        ],
+                      ),
+                    ),
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: CustomPaint(
+                            painter: _MiniScenarioMapPainter(
+                              roadBlocked:
+                                  widget.controller.whatIfMainRoadBlocked,
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 12,
+                          bottom: 10,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _MiniLegend(
+                                  color: AppTheme.oldRouteGrey,
+                                  label: 'Mevcut Rota',
+                                ),
+                                SizedBox(width: 12),
+                                _MiniLegend(
+                                  color: AppTheme.warningAmber,
+                                  label: 'Alternatif Rota',
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // 3 Büyük Sade Özet Kutusu (Süre • Mesafe • Maliyet)
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ResultMetricBox(
+                          label: 'Süre',
+                          oldText:
+                              '${result.baseline.durationMin.toStringAsFixed(1)} dk',
+                          newText:
+                              '${result.scenario.durationMin.toStringAsFixed(1)} dk',
+                          diffText:
+                              '${result.delta.durationDiffMin >= 0 ? '+' : ''}${result.delta.durationDiffMin.toStringAsFixed(1)} dk',
+                          isWorse: result.delta.durationDiffMin > 0,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _ResultMetricBox(
+                          label: 'Mesafe',
+                          oldText:
+                              '${result.baseline.distanceKm.toStringAsFixed(1)} km',
+                          newText:
+                              '${result.scenario.distanceKm.toStringAsFixed(1)} km',
+                          diffText:
+                              '${result.delta.distanceDiffKm >= 0 ? '+' : ''}${result.delta.distanceDiffKm.toStringAsFixed(1)} km',
+                          isWorse: result.delta.distanceDiffKm > 0,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: _ResultMetricBox(
+                          label: 'Maliyet',
+                          oldText:
+                              '${result.baseline.estimatedCostTl.toStringAsFixed(0)} ₺',
+                          newText:
+                              '${result.scenario.estimatedCostTl.toStringAsFixed(0)} ₺',
+                          diffText:
+                              '${result.delta.costDiffTl >= 0 ? '+' : ''}${result.delta.costDiffTl.toStringAsFixed(0)} ₺',
+                          isWorse: result.delta.fuelDiffLiters > 0,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // Net 1 cümlelik KDS Önerisi
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: accent.withValues(alpha: 0.09),
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.cardBorder),
+              border: Border.all(color: accent.withValues(alpha: 0.35)),
             ),
-            child: const Row(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Icon(
-                  Icons.auto_graph_rounded,
-                  color: AppTheme.primaryBlue,
-                  size: 24,
+                  hasDelay
+                      ? Icons.alt_route_rounded
+                      : Icons.check_circle_rounded,
+                  color: accent,
+                  size: 22,
                 ),
-                SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    'Yol kapanırsa veya trafik artarsa servis rotası nasıl etkilenir? Senaryo seçip farkı anında görün.',
-                    style: TextStyle(
+                    result.recommendation,
+                    style: const TextStyle(
                       fontSize: 13,
                       color: AppTheme.textPrimary,
+                      fontWeight: FontWeight.w600,
                       height: 1.35,
                     ),
                   ),
@@ -66,315 +559,106 @@ class WhatIfScreen extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(height: 14),
-
-          // Hızlı Senaryo Kartları (2x2 sade seçim)
-          const Text(
-            'Hızlı Senaryo Seç',
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w800,
-              color: AppTheme.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 8),
-          GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 8,
-            crossAxisSpacing: 8,
-            childAspectRatio: 2.6,
-            children: [
-              _ScenarioQuickCard(
-                icon: Icons.check_circle_outline_rounded,
-                label: 'Normal Gün',
-                selected: !controller.whatIfMainRoadBlocked && occPct <= 25 && durPct < 55 && distPct < 55,
-                onTap: () {
-                  controller.updateWhatIfParameters(
-                    duration: 0.40,
-                    distance: 0.40,
-                    occupancy: 0.20,
-                    mainRoadBlocked: false,
-                  );
-                  controller.runWhatIfAnalysis();
-                },
-              ),
-              _ScenarioQuickCard(
-                icon: Icons.warning_amber_rounded,
-                label: 'Ana Cadde Kapalı',
-                selected: controller.whatIfMainRoadBlocked,
-                accent: AppTheme.emergencyRed,
-                onTap: () {
-                  controller.updateWhatIfParameters(
-                    duration: 0.40,
-                    distance: 0.25,
-                    occupancy: 0.35,
-                    mainRoadBlocked: true,
-                  );
-                  controller.runWhatIfAnalysis();
-                },
-              ),
-              _ScenarioQuickCard(
-                icon: Icons.speed_rounded,
-                label: 'Hızlı Varış',
-                selected: !controller.whatIfMainRoadBlocked && durPct >= 55,
-                accent: AppTheme.primaryBlue,
-                onTap: () {
-                  controller.updateWhatIfParameters(
-                    duration: 0.65,
-                    distance: 0.20,
-                    occupancy: 0.15,
-                    mainRoadBlocked: false,
-                  );
-                  controller.runWhatIfAnalysis();
-                },
-              ),
-              _ScenarioQuickCard(
-                icon: Icons.local_gas_station_rounded,
-                label: 'Yakıt Tasarrufu',
-                selected: !controller.whatIfMainRoadBlocked && distPct >= 55,
-                accent: AppTheme.savingsGreen,
-                onTap: () {
-                  controller.updateWhatIfParameters(
-                    duration: 0.20,
-                    distance: 0.65,
-                    occupancy: 0.15,
-                    mainRoadBlocked: false,
-                  );
-                  controller.runWhatIfAnalysis();
-                },
-              ),
-            ],
-          ),
           const SizedBox(height: 16),
 
-          // Görsel Kıyaslama Kartı (Eski Rota vs Yeni Senaryo)
-          if (result != null) ...[
-            _VisualComparisonCard(
-              result: result,
-              isUpdating: controller.isRunningWhatIf,
-            ),
-            const SizedBox(height: 12),
-            _RecommendationBanner(
-              text: result.recommendation,
-              hasHighDelay: result.delta.durationDiffMin > 4.0,
-            ),
-            const SizedBox(height: 16),
-          ],
-
-          // Sadeleştirilmiş Öncelik Ayarları (3 Kaydırma Çubuğu)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Öncelikleri Kendin Ayarla',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Çubukları kaydırdığınızda yukarıdaki kıyaslama otomatik yenilenir.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 14),
-                  _CleanWeightSlider(
-                    sliderKey: const Key('slider_duration'),
-                    title: 'Süre (Hızlı Varış)',
-                    percent: durPct,
-                    value: controller.weightDuration,
-                    color: AppTheme.primaryBlue,
-                    onChanged: (v) =>
-                        controller.updateWhatIfParameters(duration: v),
-                    onChangeEnd: (_) => controller.runWhatIfAnalysis(),
-                  ),
-                  _CleanWeightSlider(
-                    sliderKey: const Key('slider_distance'),
-                    title: 'Mesafe (Yakıt Tasarrufu)',
-                    percent: distPct,
-                    value: controller.weightDistance,
-                    color: AppTheme.savingsGreen,
-                    onChanged: (v) =>
-                        controller.updateWhatIfParameters(distance: v),
-                    onChangeEnd: (_) => controller.runWhatIfAnalysis(),
-                  ),
-                  _CleanWeightSlider(
-                    sliderKey: const Key('slider_occupancy'),
-                    title: 'Yoğunluk (Trafikten Kaçın)',
-                    percent: occPct,
-                    value: controller.weightOccupancy,
-                    color: AppTheme.warningAmber,
-                    onChanged: (v) =>
-                        controller.updateWhatIfParameters(occupancy: v),
-                    onChangeEnd: (_) => controller.runWhatIfAnalysis(),
-                  ),
-                  const Divider(height: 18),
-                  SwitchListTile(
-                    key: const Key('what_if_road_block_switch'),
-                    contentPadding: EdgeInsets.zero,
-                    dense: true,
-                    title: const Text(
-                      'Ana Cadde Kapalı Olsun',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    value: controller.whatIfMainRoadBlocked,
-                    activeThumbColor: AppTheme.emergencyRed,
-                    onChanged: (val) {
-                      controller.updateWhatIfParameters(mainRoadBlocked: val);
-                      controller.runWhatIfAnalysis();
-                    },
-                  ),
-                ],
-              ),
-            ),
+          // Ana Aksiyon: Haritada Göster
+          FilledButton.icon(
+            key: const Key('show_scenario_on_map_button'),
+            onPressed: widget.controller.showWhatIfOnMap,
+            icon: const Icon(Icons.map_rounded),
+            label: const Text('Haritada Göster'),
           ),
+          const SizedBox(height: 8),
 
-          // Açılır-Kapanır TOPSIS Hassasiyet Kartı (ekranı kalabalıklaştırmaz)
-          if (controller.whatIfTopsisPreview.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Card(
-              clipBehavior: Clip.antiAlias,
-              child: ExpansionTile(
-                shape: const Border(),
-                leading: const Icon(
-                  Icons.local_hospital_outlined,
-                  color: AppTheme.primaryBlue,
-                ),
-                title: const Text(
-                  'Acil Hastane Sıralamasına Etkisi (TOPSIS)',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.textPrimary,
-                  ),
-                ),
-                subtitle: const Text(
-                  'Seçili ağırlıklarla ilk 3 hastane puanı',
-                  style: TextStyle(fontSize: 11.5),
-                ),
-                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-                children: controller.whatIfTopsisPreview
-                    .asMap()
-                    .entries
-                    .map((entry) {
-                  final rank = entry.key + 1;
-                  final h = entry.value;
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Row(
-                      children: [
-                        CircleAvatar(
-                          radius: 12,
-                          backgroundColor: rank == 1
-                              ? AppTheme.savingsGreen
-                              : AppTheme.primaryBlue.withValues(alpha: 0.14),
-                          child: Text(
-                            '$rank',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w800,
-                              color: rank == 1
-                                  ? Colors.white
-                                  : AppTheme.primaryBlue,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            h.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          h.topsisScore.toStringAsFixed(3),
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.savingsGreen,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          ],
+          // İkincil ince link: TOPSIS hastane etkisi (ekranı kalabalıklaştırmaz)
+          TextButton.icon(
+            onPressed: () => _showTopsisModal(context),
+            icon: const Icon(Icons.local_hospital_outlined, size: 18),
+            label: const Text('Acil Hastane Sıralamasına Etkisi (TOPSIS)'),
+          ),
         ],
       ),
     );
   }
 }
 
-class _ScenarioQuickCard extends StatelessWidget {
-  const _ScenarioQuickCard({
+class _ScenarioChoiceCard extends StatelessWidget {
+  const _ScenarioChoiceCard({
+    required this.cardKey,
     required this.icon,
-    required this.label,
+    required this.accent,
+    required this.title,
+    required this.subtitle,
     required this.selected,
     required this.onTap,
-    this.accent = AppTheme.primaryBlue,
   });
 
+  final Key cardKey;
   final IconData icon;
-  final String label;
+  final Color accent;
+  final String title;
+  final String subtitle;
   final bool selected;
   final VoidCallback onTap;
-  final Color accent;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? accent : Colors.white,
-      borderRadius: BorderRadius.circular(14),
+      color: selected ? accent.withValues(alpha: 0.08) : Colors.white,
+      borderRadius: BorderRadius.circular(16),
       child: InkWell(
+        key: cardKey,
+        borderRadius: BorderRadius.circular(16),
         onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: selected ? accent : AppTheme.cardBorder,
-              width: selected ? 1.5 : 1,
+              width: selected ? 2 : 1,
             ),
           ),
           child: Row(
             children: [
-              Icon(
-                icon,
-                size: 19,
-                color: selected ? Colors.white : accent,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? Colors.white : AppTheme.textPrimary,
-                  ),
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(12),
                 ),
+                child: Icon(icon, color: accent, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked,
+                color: selected ? accent : AppTheme.oldRouteGrey,
               ),
             ],
           ),
@@ -384,310 +668,70 @@ class _ScenarioQuickCard extends StatelessWidget {
   }
 }
 
-class _VisualComparisonCard extends StatelessWidget {
-  const _VisualComparisonCard({
-    required this.result,
-    required this.isUpdating,
-  });
-
-  final WhatIfResponse result;
-  final bool isUpdating;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      key: const Key('what_if_comparison_card'),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Eski Rota vs Yeni Rota Kıyaslaması',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                ),
-                if (isUpdating)
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            // Kısa renk açıklaması
-            const Row(
-              children: [
-                _LegendDot(color: AppTheme.oldRouteGrey, label: 'Mevcut Rota'),
-                SizedBox(width: 14),
-                _LegendDot(color: AppTheme.primaryBlue, label: 'Yeni Senaryo'),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            _VisualMetricBar(
-              icon: Icons.schedule_rounded,
-              title: 'Tahmini Süre',
-              oldValue: result.baseline.durationMin,
-              newValue: result.scenario.durationMin,
-              oldLabel: '${result.baseline.durationMin.toStringAsFixed(1)} dk',
-              newLabel: '${result.scenario.durationMin.toStringAsFixed(1)} dk',
-              diffLabel:
-                  '${result.delta.durationDiffMin >= 0 ? '+' : ''}${result.delta.durationDiffMin.toStringAsFixed(1)} dk',
-              isWorse: result.delta.durationDiffMin > 0,
-            ),
-            const SizedBox(height: 16),
-
-            _VisualMetricBar(
-              icon: Icons.route_rounded,
-              title: 'Toplam Mesafe',
-              oldValue: result.baseline.distanceKm,
-              newValue: result.scenario.distanceKm,
-              oldLabel: '${result.baseline.distanceKm.toStringAsFixed(1)} km',
-              newLabel: '${result.scenario.distanceKm.toStringAsFixed(1)} km',
-              diffLabel:
-                  '${result.delta.distanceDiffKm >= 0 ? '+' : ''}${result.delta.distanceDiffKm.toStringAsFixed(1)} km',
-              isWorse: result.delta.distanceDiffKm > 0,
-            ),
-            const SizedBox(height: 16),
-
-            _VisualMetricBar(
-              icon: Icons.local_gas_station_rounded,
-              title: 'Yakıt ve Maliyet',
-              oldValue: result.baseline.estimatedFuelLiters,
-              newValue: result.scenario.estimatedFuelLiters,
-              oldLabel:
-                  '${result.baseline.estimatedFuelLiters.toStringAsFixed(2)} L (${result.baseline.estimatedCostTl.toStringAsFixed(0)} ₺)',
-              newLabel:
-                  '${result.scenario.estimatedFuelLiters.toStringAsFixed(2)} L (${result.scenario.estimatedCostTl.toStringAsFixed(0)} ₺)',
-              diffLabel:
-                  '${result.delta.fuelDiffLiters >= 0 ? '+' : ''}${result.delta.fuelDiffLiters.toStringAsFixed(2)} L',
-              isWorse: result.delta.fuelDiffLiters > 0,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _VisualMetricBar extends StatelessWidget {
-  const _VisualMetricBar({
-    required this.icon,
-    required this.title,
-    required this.oldValue,
-    required this.newValue,
-    required this.oldLabel,
-    required this.newLabel,
-    required this.diffLabel,
+class _ResultMetricBox extends StatelessWidget {
+  const _ResultMetricBox({
+    required this.label,
+    required this.oldText,
+    required this.newText,
+    required this.diffText,
     required this.isWorse,
   });
 
-  final IconData icon;
-  final String title;
-  final double oldValue;
-  final double newValue;
-  final String oldLabel;
-  final String newLabel;
-  final String diffLabel;
+  final String label;
+  final String oldText;
+  final String newText;
+  final String diffText;
   final bool isWorse;
 
   @override
   Widget build(BuildContext context) {
-    final maxVal = math.max(math.max(oldValue, newValue), 0.1);
-    final oldFraction = (oldValue / maxVal).clamp(0.15, 1.0);
-    final newFraction = (newValue / maxVal).clamp(0.15, 1.0);
-    final diffColor = isWorse ? AppTheme.emergencyRed : AppTheme.savingsGreen;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Icon(icon, size: 17, color: AppTheme.primaryBlue),
-            const SizedBox(width: 6),
-            Text(
-              title,
-              style: const TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w800,
-                color: AppTheme.textPrimary,
-              ),
-            ),
-            const Spacer(),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-              decoration: BoxDecoration(
-                color: diffColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                diffLabel,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w800,
-                  color: diffColor,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 8),
-        // Eski rota çubuğu
-        Row(
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: oldFraction,
-                  minHeight: 8,
-                  backgroundColor: AppTheme.scaffoldBg,
-                  color: AppTheme.oldRouteGrey,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 105,
-              child: Text(
-                oldLabel,
-                textAlign: TextAlign.end,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppTheme.textSecondary,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        // Yeni senaryo çubuğu
-        Row(
-          children: [
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: LinearProgressIndicator(
-                  value: newFraction,
-                  minHeight: 9,
-                  backgroundColor: AppTheme.scaffoldBg,
-                  color: isWorse ? AppTheme.warningAmber : AppTheme.primaryBlue,
-                ),
-              ),
-            ),
-            const SizedBox(width: 10),
-            SizedBox(
-              width: 105,
-              child: Text(
-                newLabel,
-                textAlign: TextAlign.end,
-                style: const TextStyle(
-                  fontSize: 12.5,
-                  color: AppTheme.textPrimary,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ],
-    );
-  }
-}
-
-class _LegendDot extends StatelessWidget {
-  const _LegendDot({required this.color, required this.label});
-
-  final Color color;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 5),
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 11.5,
-            color: AppTheme.textSecondary,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _RecommendationBanner extends StatelessWidget {
-  const _RecommendationBanner({
-    required this.text,
-    required this.hasHighDelay,
-  });
-
-  final String text;
-  final bool hasHighDelay;
-
-  @override
-  Widget build(BuildContext context) {
-    final accent = hasHighDelay ? AppTheme.warningAmber : AppTheme.savingsGreen;
-
+    final color = isWorse ? AppTheme.emergencyRed : AppTheme.savingsGreen;
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
       decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: accent.withValues(alpha: 0.35)),
+        color: AppTheme.scaffoldBg,
+        borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      child: Column(
         children: [
-          Icon(
-            hasHighDelay
-                ? Icons.alt_route_rounded
-                : Icons.check_circle_rounded,
-            color: accent,
-            size: 22,
+          Text(
+            label,
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.textSecondary,
+            ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  hasHighDelay ? 'Alternatif Rota Önerisi' : 'Rota Durumu Uygun',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: accent,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  text,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: AppTheme.textPrimary,
-                    height: 1.35,
-                  ),
-                ),
-              ],
+          const SizedBox(height: 4),
+          Text(
+            newText,
+            style: const TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w900,
+              color: AppTheme.textPrimary,
+            ),
+          ),
+          Text(
+            'Eski: $oldText',
+            style: const TextStyle(
+              fontSize: 10.5,
+              color: AppTheme.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              diffText,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: color,
+              ),
             ),
           ),
         ],
@@ -696,24 +740,22 @@ class _RecommendationBanner extends StatelessWidget {
   }
 }
 
-class _CleanWeightSlider extends StatelessWidget {
-  const _CleanWeightSlider({
+class _SliderRow extends StatelessWidget {
+  const _SliderRow({
     required this.sliderKey,
-    required this.title,
+    required this.label,
     required this.percent,
     required this.value,
     required this.color,
     required this.onChanged,
-    required this.onChangeEnd,
   });
 
   final Key sliderKey;
-  final String title;
+  final String label;
   final int percent;
   final double value;
   final Color color;
   final ValueChanged<double> onChanged;
-  final ValueChanged<double> onChangeEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -722,9 +764,9 @@ class _CleanWeightSlider extends StatelessWidget {
         Row(
           children: [
             Text(
-              title,
+              label,
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w700,
                 color: AppTheme.textPrimary,
               ),
@@ -733,7 +775,7 @@ class _CleanWeightSlider extends StatelessWidget {
             Text(
               '%$percent',
               style: TextStyle(
-                fontSize: 13,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w800,
                 color: color,
               ),
@@ -744,7 +786,7 @@ class _CleanWeightSlider extends StatelessWidget {
           data: SliderTheme.of(context).copyWith(
             activeTrackColor: color,
             thumbColor: color,
-            inactiveTrackColor: color.withValues(alpha: 0.18),
+            inactiveTrackColor: color.withValues(alpha: 0.2),
           ),
           child: Slider(
             key: sliderKey,
@@ -753,10 +795,123 @@ class _CleanWeightSlider extends StatelessWidget {
             max: 0.90,
             divisions: 17,
             onChanged: onChanged,
-            onChangeEnd: onChangeEnd,
           ),
         ),
       ],
     );
   }
+}
+
+class _MiniLegend extends StatelessWidget {
+  const _MiniLegend({required this.color, required this.label});
+
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.textPrimary,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MiniScenarioMapPainter extends CustomPainter {
+  const _MiniScenarioMapPainter({required this.roadBlocked});
+
+  final bool roadBlocked;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final oldPath = Path()
+      ..moveTo(size.width * 0.08, size.height * 0.72)
+      ..quadraticBezierTo(
+        size.width * 0.45,
+        size.height * 0.68,
+        size.width * 0.92,
+        size.height * 0.30,
+      );
+    final oldPaint = Paint()
+      ..color = AppTheme.oldRouteGrey
+      ..strokeWidth = 3
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+
+    for (final metric in oldPath.computeMetrics()) {
+      double d = 0;
+      while (d < metric.length) {
+        final next = (d + 8).clamp(0.0, metric.length);
+        canvas.drawPath(metric.extractPath(d, next), oldPaint);
+        d += 14;
+      }
+    }
+
+    final newPath = Path()
+      ..moveTo(size.width * 0.08, size.height * 0.72)
+      ..quadraticBezierTo(
+        size.width * 0.36,
+        size.height * 0.14,
+        size.width * 0.92,
+        size.height * 0.30,
+      );
+    canvas.drawPath(
+      newPath,
+      Paint()
+        ..color = AppTheme.warningAmber
+        ..strokeWidth = 4
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Başlangıç ve bitiş noktaları
+    canvas.drawCircle(
+      Offset(size.width * 0.08, size.height * 0.72),
+      6,
+      Paint()..color = AppTheme.primaryBlue,
+    );
+    canvas.drawCircle(
+      Offset(size.width * 0.92, size.height * 0.30),
+      6,
+      Paint()..color = AppTheme.savingsGreen,
+    );
+
+    if (roadBlocked) {
+      final blk = Offset(size.width * 0.50, size.height * 0.55);
+      canvas.drawCircle(blk, 9, Paint()..color = AppTheme.emergencyRed);
+      canvas.drawLine(
+        blk + const Offset(-3.5, -3.5),
+        blk + const Offset(3.5, 3.5),
+        Paint()
+          ..color = Colors.white
+          ..strokeWidth = 2,
+      );
+      canvas.drawLine(
+        blk + const Offset(3.5, -3.5),
+        blk + const Offset(-3.5, 3.5),
+        Paint()
+          ..color = Colors.white
+          ..strokeWidth = 2,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MiniScenarioMapPainter oldDelegate) =>
+      oldDelegate.roadBlocked != roadBlocked;
 }
