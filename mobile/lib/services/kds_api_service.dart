@@ -232,9 +232,9 @@ class KdsApiService {
     final orderedActive = _orderNearestNeighbor(
       busLocation,
       activeStudents,
+      school: school,
       blockedPoints: blockedPoints,
     );
-    final orderedAll = _orderNearestNeighbor(busLocation, allStudents);
 
     // Gerçek yol/sokak güzergahı için durak + engel sapma ara noktalarını kur
     final waypoints = _buildWaypointsWithDetours(
@@ -246,11 +246,6 @@ class KdsApiService {
 
     // Önce gerçek OpenStreetMap / OSRM yol ağından sokak bazlı rota ve adım sürelerini çek
     final osrm = await _fetchOsrmRoute(waypoints);
-
-    final allDistEstimate =
-        _estimateRouteDistanceKm(busLocation, orderedAll, school);
-    final allDurEstimate =
-        _round1((allDistEstimate / 28.0) * 60.0 + allStudents.length * _boardingDwellMin);
 
     // Yoğun trafik engeli varsa gerçek yol süresine trafik gecikmesi yansıt
     final heavyTrafficDelayMin = blockedPoints
@@ -334,11 +329,6 @@ class KdsApiService {
       polyline = waypoints.map((w) => [w.lat, w.lng]).toList();
     }
 
-    final savedMin = _round1(math.max(allDurEstimate - totalDurationMin, 0.0));
-    final savedKm = math.max(allDistEstimate - totalDistanceKm, 0.0);
-    final savedFuel =
-        _round2(savedKm * _fuelLitersPerKm + skippedIds.length * 0.05);
-
     final String summary;
     if (blockedPoints.isNotEmpty) {
       summary =
@@ -346,12 +336,13 @@ class KdsApiService {
           '(${totalDistanceKm.toStringAsFixed(1)} km, ${totalDurationMin.toStringAsFixed(1)} dk).';
     } else if (skippedIds.isEmpty) {
       summary =
-          'Tüm ${activeStudents.length} öğrenci için gerçek yol güzergahı oluşturuldu '
+          'Tüm ${activeStudents.length} öğrenci için ${school.name} gerçek yol güzergahı oluşturuldu '
           '(${totalDistanceKm.toStringAsFixed(1)} km, ${totalDurationMin.toStringAsFixed(1)} dk).';
     } else {
-      summary = '${skippedIds.length} gelmeyen öğrenci rotadan çıkarıldı, '
-          '${savedMin.toStringAsFixed(1)} dakika ve '
-          '${savedFuel.toStringAsFixed(2)} litre yakıt tasarrufu sağlandı.';
+      summary =
+          '${skippedIds.length} durak çıkarıldı, ${activeStudents.length} aktif öğrenci için '
+          'daha kısa güzergah hesaplandı (${totalDistanceKm.toStringAsFixed(1)} km, '
+          '${totalDurationMin.toStringAsFixed(1)} dk).';
     }
 
     return OptimizeRouteResult(
@@ -359,8 +350,8 @@ class KdsApiService {
       skippedStudentIds: skippedIds,
       totalDistanceKm: totalDistanceKm,
       totalDurationMin: totalDurationMin,
-      savedDurationMin: savedMin,
-      savedFuelLiters: savedFuel,
+      savedDurationMin: 0.0,
+      savedFuelLiters: 0.0,
       provider: provider,
       polyline: polyline,
       summaryText: summary,
@@ -1105,8 +1096,11 @@ class KdsApiService {
   List<StudentModel> _orderNearestNeighbor(
     GeoPointModel start,
     List<StudentModel> students, {
+    SchoolModel? school,
     List<BlockedPointModel> blockedPoints = const [],
   }) {
+    if (students.length <= 1) return List<StudentModel>.from(students);
+
     double segmentCost(double lat1, double lng1, double lat2, double lng2) {
       final base = _haversineKm(lat1, lng1, lat2, lng2);
       if (blockedPoints.isEmpty) return base;
@@ -1122,7 +1116,7 @@ class KdsApiService {
     }
 
     final remaining = List<StudentModel>.from(students);
-    final ordered = <StudentModel>[];
+    var ordered = <StudentModel>[];
     var curLat = start.lat;
     var curLng = start.lng;
 
@@ -1136,6 +1130,45 @@ class KdsApiService {
       curLat = next.lat;
       curLng = next.lng;
     }
+
+    // 2-opt yerel iyileştirme: okul hedefini de dikkate alarak en kısa sırayı bul
+    double totalCost(List<StudentModel> seq) {
+      var cost = segmentCost(start.lat, start.lng, seq.first.lat, seq.first.lng);
+      for (var i = 0; i < seq.length - 1; i++) {
+        cost += segmentCost(
+          seq[i].lat,
+          seq[i].lng,
+          seq[i + 1].lat,
+          seq[i + 1].lng,
+        );
+      }
+      if (school != null) {
+        cost += segmentCost(seq.last.lat, seq.last.lng, school.lat, school.lng);
+      }
+      return cost;
+    }
+
+    var improved = true;
+    while (improved) {
+      improved = false;
+      var bestCost = totalCost(ordered);
+      for (var i = 0; i < ordered.length - 1; i++) {
+        for (var j = i + 1; j < ordered.length; j++) {
+          final candidate = <StudentModel>[
+            ...ordered.sublist(0, i),
+            ...ordered.sublist(i, j + 1).reversed,
+            ...ordered.sublist(j + 1),
+          ];
+          final candCost = totalCost(candidate);
+          if (candCost + 1e-6 < bestCost) {
+            ordered = candidate;
+            bestCost = candCost;
+            improved = true;
+          }
+        }
+      }
+    }
+
     return ordered;
   }
 

@@ -48,21 +48,23 @@ class KdsController extends ChangeNotifier {
   // Temel varlıklar
   SchoolModel school = const SchoolModel(
     name: 'Gaziantep Anadolu Lisesi',
-    address: 'Şehitkamil Merkez, Gaziantep',
-    lat: 37.0662,
-    lng: 37.3833,
+    address: 'Güvenevler Mah., Hoca Ahmet Yesevi Cad., Şehitkamil, Gaziantep',
+    lat: 37.088579,
+    lng: 37.347790,
   );
   GeoPointModel busLocation =
       const GeoPointModel(lat: 37.0812, lng: 37.3185);
   List<StudentModel> students = const [];
   List<HospitalModel> hospitals = const [];
 
-  // Rota, Sefer Durumu, Engeller ve Yoklama
+  // Rota, Sefer Durumu, Kapasite, Engeller ve Yoklama
+  int busCapacity = 16;
   OptimizeRouteResult? activeRoute;
   OptimizeRouteResult? previousRoute;
   List<List<double>> completedTrailPolyline = const [];
   List<BlockedPointModel> blockedPoints = const [];
   bool isTripStarted = false;
+  bool isTripCancelled = false;
   DateTime? tripStartedAt;
   GeoPointModel _initialBusLocation =
       const GeoPointModel(lat: 37.0812, lng: 37.3185);
@@ -433,8 +435,13 @@ class KdsController extends ChangeNotifier {
     }).toList();
   }
 
-  /// Şoför girişi (kayıtlı servis plakası veya şoför kodu ile).
-  String? loginAsDriver({required String plateOrCode, required String pin}) {
+  /// Şoför girişi (plaka, otobüs kapasitesi ve gerçek hedef okul seçimi ile).
+  String? loginAsDriver({
+    required String plateOrCode,
+    required String pin,
+    int? capacity,
+    SchoolModel? targetSchool,
+  }) {
     final normalized = plateOrCode.replaceAll(' ', '').toUpperCase();
     final validCodes = {'27S1042', 'SOFOR1', 'SOFOR'};
     if (!validCodes.contains(normalized)) {
@@ -443,11 +450,134 @@ class KdsController extends ChangeNotifier {
     if (pin.trim() != '1234') {
       return 'Şifre hatalı. Lütfen tekrar deneyin. (Demo şifre: 1234)';
     }
+    if (capacity != null && capacity >= 4 && capacity <= 55) {
+      busCapacity = capacity;
+    }
+    final schoolChanged = targetSchool != null &&
+        (targetSchool.name != school.name ||
+            targetSchool.lat != school.lat ||
+            targetSchool.lng != school.lng);
+    if (schoolChanged) {
+      school = targetSchool;
+    }
+
     currentRole = UserRole.driver;
     loggedInStudentId = null;
     currentTabIndex = 0;
     notifyListeners();
+
+    if (schoolChanged) {
+      // Seçilen gerçek okul için sokak bazlı rotayı arka planda yenile
+      applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    }
     return null;
+  }
+
+  /// Otobüs kapasitesini günceller.
+  void updateBusCapacity(int capacity) {
+    final clamped = capacity.clamp(4, 55);
+    if (clamped == busCapacity) return;
+    busCapacity = clamped;
+    notifyListeners();
+  }
+
+  /// Hedef okulu günceller ve yeni gerçek okul rotasını hesaplar.
+  Future<void> selectTargetSchool(SchoolModel targetSchool) async {
+    if (targetSchool.name == school.name &&
+        targetSchool.lat == school.lat &&
+        targetSchool.lng == school.lng) {
+      return;
+    }
+    school = targetSchool;
+    notifyListeners();
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+  }
+
+  /// Servis listesine yeni öğrenci ekler ve gerçek yol rotasını günceller.
+  /// Kapasite doluysa veya zorunlu alanlar boşsa hata mesajı döndürür.
+  Future<String?> addStudent({
+    required String name,
+    required String stopName,
+    required double lat,
+    required double lng,
+    String parentName = '',
+    String parentPhone = '',
+    String studentCode = '',
+  }) async {
+    final cleanName = name.trim();
+    final cleanStop = stopName.trim();
+    final cleanParentName = parentName.trim();
+    final cleanParentPhone = parentPhone.trim();
+    final cleanStudentCode = studentCode.trim();
+
+    if (cleanName.isEmpty || cleanStop.isEmpty) {
+      return 'Lütfen öğrenci adı ve durak adını girin.';
+    }
+    if (students.length >= busCapacity) {
+      return 'Otobüs kapasitesi dolu ($busCapacity kişilik). '
+          'Yeni öğrenci eklemek için kapasiteyi artırın veya mevcut bir öğrenciyi çıkarın.';
+    }
+
+    var nextId = 1;
+    for (final s in students) {
+      if (s.id >= nextId) nextId = s.id + 1;
+    }
+
+    final newStudent = StudentModel(
+      id: nextId,
+      name: cleanName,
+      stopName: cleanStop,
+      lat: lat,
+      lng: lng,
+      attending: true,
+      customStudentCode: cleanStudentCode.isNotEmpty ? cleanStudentCode : null,
+      parentName: cleanParentName.isNotEmpty ? cleanParentName : null,
+      customParentPhone: cleanParentPhone.isNotEmpty ? cleanParentPhone : null,
+      emergencyContactPhone: cleanParentPhone,
+    );
+
+    students = [...students, newStudent];
+    final key = dateKey(selectedDate);
+    final dayMap = _attendanceByDate.putIfAbsent(key, () => {});
+    dayMap[nextId] = const StudentDayStatus(attending: true);
+    isTripCancelled = false;
+    notifyListeners();
+
+    final parentInfo = cleanParentName.isNotEmpty || cleanParentPhone.isNotEmpty
+        ? ' • Veli: ${cleanParentName.isNotEmpty ? cleanParentName : '-'} ${cleanParentPhone.isNotEmpty ? '($cleanParentPhone)' : ''}'
+        : '';
+    await _recordNotification(
+      target: 'okul_yonetimi',
+      category: 'rota_degisimi',
+      message:
+          '$cleanName ($cleanStop, No: ${newStudent.studentCode}$parentInfo) servis öğrenci listesine eklendi.',
+    );
+
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    return null;
+  }
+
+  /// Öğrenciyi servis listesinden tamamen çıkarır ve daha kısa güzergahı hesaplar.
+  Future<void> removeStudent(int studentId) async {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return;
+
+    final removed = students[idx];
+    students = students.where((s) => s.id != studentId).toList();
+    for (final dayMap in _attendanceByDate.values) {
+      dayMap.remove(studentId);
+    }
+    _syncBusLocationToBoardedProgress();
+    notifyListeners();
+
+    await _recordNotification(
+      target: 'okul_yonetimi',
+      category: 'durak_atlama',
+      message:
+          '${removed.name} (${removed.stopName}) servis listesinden çıkarıldı.',
+    );
+
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
   }
 
   /// Veli/Öğrenci girişi — yalnızca okul yönetiminin kaydettiği öğrenciler girebilir.
@@ -588,6 +718,7 @@ class KdsController extends ChangeNotifier {
 
     if (isSameDay(targetDate, selectedDate)) {
       _syncStudentsWithSelectedDate();
+      _syncBusLocationToBoardedProgress();
       hasPendingAttendanceChanges = !initiatedByParent;
     }
     notifyListeners();
@@ -856,12 +987,36 @@ class KdsController extends ChangeNotifier {
         .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
         .map((s) => s.id)
         .toList();
+
+    // Tüm öğrenciler gelmeyecekse (veya listede aktif öğrenci kalmadıysa) sefer iptali
     if (attendingIds.isEmpty) {
-      errorMessage = 'Rota hesaplamak için en az bir öğrenci seçili olmalıdır.';
+      isTripCancelled = true;
+      isTripStarted = false;
+      tripStartedAt = null;
+      activeRoute = null;
+      previousRoute = null;
+      completedTrailPolyline = const [];
+      busLocation = _initialBusLocation;
+      hasPendingAttendanceChanges = false;
+      errorMessage = null;
       notifyListeners();
+
+      final dayTag = formatShortTurkishDate(selectedDate);
+      await _recordNotification(
+        target: 'hepsi',
+        category: 'durak_atlama',
+        message:
+            'SEFER İPTAL EDİLDİ ($dayTag): Gelecek öğrenci olmadığı için servis seferi iptal edildi.',
+      );
       return null;
     }
 
+    isTripCancelled = false;
+    if (!isTripStarted) {
+      // Sefer henüz başlamadıysa otobüs başlangıç noktasında sabit kalır
+      busLocation = _initialBusLocation;
+      completedTrailPolyline = const [];
+    }
     isUpdatingRoute = true;
     errorMessage = null;
     notifyListeners();
@@ -888,16 +1043,17 @@ class KdsController extends ChangeNotifier {
             target: 'hepsi',
             category: 'durak_atlama',
             message:
-                '$dayTag rotası güncellendi: ${result.skippedStudentIds.length} durak atlandı, '
-                '${result.savedDurationMin.toStringAsFixed(1)} dk ve '
-                '${result.savedFuelLiters.toStringAsFixed(2)} L yakıt tasarrufu sağlandı.',
+                '$dayTag rotası güncellendi: ${result.skippedStudentIds.length} durak çıkarıldı, '
+                '${attendingIds.length} öğrenci için en kısa rota hesaplandı '
+                '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
+                '${result.totalDurationMin.toStringAsFixed(1)} dk).',
           );
         } else {
           await _recordNotification(
             target: 'okul_yonetimi',
             category: 'rota_degisimi',
             message:
-                '$dayTag için tüm ${attendingIds.length} öğrenciyle rota oluşturuldu '
+                '$dayTag için tüm ${attendingIds.length} öğrenciyle ${school.name} rotası oluşturuldu '
                 '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
                 '${result.totalDurationMin.toStringAsFixed(1)} dk).',
           );

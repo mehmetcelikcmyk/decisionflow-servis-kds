@@ -6,9 +6,9 @@
   },
   "school": {
     "name": "Gaziantep Anadolu Lisesi",
-    "address": "Şehitkamil Merkez, Gaziantep",
-    "lat": 37.0662,
-    "lng": 37.3833
+    "address": "Güvenevler Mah., Hoca Ahmet Yesevi Cad., Şehitkamil, Gaziantep",
+    "lat": 37.088579,
+    "lng": 37.34779
   },
   "students": [
     { "id": 1, "name": "Ahmet Yılmaz", "stop_name": "İbrahimli 1. Bölge Durağı", "lat": 37.0785, "lng": 37.3264, "attending": true },

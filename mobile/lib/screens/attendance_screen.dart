@@ -4,21 +4,55 @@ import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/date_strip.dart';
+import '../widgets/student_management_sheet.dart';
 
-/// 2. Sekme: Öğrenci Yoklama ve Dinamik Durak Atlama Ekranı.
+/// 2. Sekme: Öğrenci Yoklama, Öğrenci Ekle/Çıkar ve Dinamik Rota Güncelleme Ekranı.
 ///
-/// Şoför gelmeyecek öğrencileri tek dokunuşla anahtardan kapatır,
-/// "Rotayı Güncelle" butonuna bastığında yeni optimize rota ile
-/// kazanılan dakika ve yakıt tasarrufu üstteki tasarruf bandında gösterilir.
+/// Şoför gelmeyecek öğrencileri anahtardan kapatabilir, yeni öğrenci ekleyebilir
+/// veya öğrenciyi listeden çıkarabilir. Tüm öğrenciler gelmeyecekse sefer iptal edilir.
 class AttendanceScreen extends StatelessWidget {
   const AttendanceScreen({super.key, required this.controller});
 
   final KdsController controller;
 
+  Future<void> _confirmRemoveStudent(
+    BuildContext context,
+    StudentModel student,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Öğrenciyi Çıkar'),
+        content: Text(
+          '${student.name} (${student.stopName}) servis listesinden çıkarılıp rota yeniden hesaplansın mı?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Vazgeç'),
+          ),
+          FilledButton(
+            key: const Key('confirm_remove_student_button'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.emergencyRed,
+              minimumSize: const Size(0, 40),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Çıkar'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.removeStudent(student.id);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final route = controller.activeRoute;
     final filtered = controller.filteredStudents;
+    final willCancelTrip = controller.attendingCount == 0;
 
     return Column(
       children: [
@@ -28,20 +62,23 @@ class AttendanceScreen extends StatelessWidget {
           child: AttendanceDateStrip(controller: controller),
         ),
 
-        // Tasarruf Bildirim Bandı
+        // Güzergah Özeti / Sefer İptal Bandı
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-          child: _SavingsBanner(
+          child: _RouteSummaryBanner(
             route: route,
+            schoolName: controller.school.name,
             dateLabel:
                 '${KdsController.formatWeekdayLabel(controller.selectedDate)} (${KdsController.formatShortTurkishDate(controller.selectedDate)})',
             attendingCount: controller.attendingCount,
             totalCount: controller.students.length,
+            busCapacity: controller.busCapacity,
+            isTripCancelled: controller.isTripCancelled,
             hasPendingChanges: controller.hasPendingAttendanceChanges,
           ),
         ),
 
-        // Arama ve özet çipleri
+        // Arama, + Öğrenci Ekle ve özet çipleri
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: Row(
@@ -71,16 +108,27 @@ class AttendanceScreen extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                key: const Key('add_student_button'),
+                onPressed: () => showAddStudentSheet(context, controller),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
+                label: const Text(
+                  'Ekle',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                ),
+              ),
+              const SizedBox(width: 6),
               _CountPill(
                 label: 'Geliyor',
                 count: controller.attendingCount,
                 color: AppTheme.savingsGreen,
-              ),
-              const SizedBox(width: 6),
-              _CountPill(
-                label: 'Yok',
-                count: controller.absentCount,
-                color: AppTheme.warningAmber,
               ),
             ],
           ),
@@ -89,10 +137,22 @@ class AttendanceScreen extends StatelessWidget {
         // Öğrenci listesi
         Expanded(
           child: filtered.isEmpty
-              ? const Center(
-                  child: Text(
-                    'Arama kriterine uyan öğrenci bulunamadı.',
-                    style: TextStyle(color: AppTheme.textSecondary),
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Listede gösterilecek öğrenci yok.',
+                        style: TextStyle(color: AppTheme.textSecondary),
+                      ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            showAddStudentSheet(context, controller),
+                        icon: const Icon(Icons.person_add_alt_1_rounded),
+                        label: const Text('Yeni Öğrenci Ekle'),
+                      ),
+                    ],
                   ),
                 )
               : ListView.separated(
@@ -119,12 +179,13 @@ class AttendanceScreen extends StatelessWidget {
                       ),
                       onToggleBoarded: () =>
                           controller.toggleStudentBoarded(student.id),
+                      onRemove: () => _confirmRemoveStudent(context, student),
                     );
                   },
                 ),
         ),
 
-        // Alt sabit "Rotayı Güncelle" aksiyon alanı
+        // Alt sabit "Rotayı Güncelle" / "Seferi İptal Et" aksiyon alanı
         Container(
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
           decoration: const BoxDecoration(
@@ -135,23 +196,31 @@ class AttendanceScreen extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (controller.hasPendingAttendanceChanges)
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 8),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
                   child: Row(
                     children: [
                       Icon(
-                        Icons.info_outline_rounded,
+                        willCancelTrip
+                            ? Icons.cancel_outlined
+                            : Icons.info_outline_rounded,
                         size: 16,
-                        color: AppTheme.warningAmber,
+                        color: willCancelTrip
+                            ? AppTheme.emergencyRed
+                            : AppTheme.warningAmber,
                       ),
-                      SizedBox(width: 6),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Yoklamada değişiklik yapıldı. Yeni tasarrufu hesaplamak için rotayı güncelleyin.',
+                          willCancelTrip
+                              ? 'Tüm öğrenciler gelmeyecek işaretlendi. Onaylandığında sefer iptal edilir.'
+                              : 'Yoklamada değişiklik yapıldı. Daha kısa yeni güzergah için rotayı güncelleyin.',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
-                            color: AppTheme.warningAmber,
+                            color: willCancelTrip
+                                ? AppTheme.emergencyRed
+                                : AppTheme.warningAmber,
                           ),
                         ),
                       ),
@@ -160,26 +229,33 @@ class AttendanceScreen extends StatelessWidget {
                 ),
               FilledButton.icon(
                 key: const Key('update_route_button'),
+                style: willCancelTrip
+                    ? FilledButton.styleFrom(
+                        backgroundColor: AppTheme.emergencyRed,
+                      )
+                    : null,
                 onPressed: controller.isUpdatingRoute
                     ? null
                     : () async {
                         final res = await controller
                             .applyAttendanceAndOptimizeRoute();
                         if (!context.mounted) return;
-                        if (res != null) {
+                        if (controller.isTripCancelled) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              backgroundColor: AppTheme.emergencyRed,
+                              content: Text(
+                                'Sefer iptal edildi: Gelecek öğrenci kalmadığı için veli ve okula bildirildi.',
+                              ),
+                            ),
+                          );
+                        } else if (res != null) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
                               behavior: SnackBarBehavior.floating,
                               backgroundColor: AppTheme.savingsGreen,
                               content: Text(res.summaryText),
-                            ),
-                          );
-                        } else if (controller.errorMessage != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              behavior: SnackBarBehavior.floating,
-                              backgroundColor: AppTheme.emergencyRed,
-                              content: Text(controller.errorMessage!),
                             ),
                           );
                         }
@@ -193,11 +269,17 @@ class AttendanceScreen extends StatelessWidget {
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.alt_route_rounded),
+                    : Icon(
+                        willCancelTrip
+                            ? Icons.cancel_rounded
+                            : Icons.alt_route_rounded,
+                      ),
                 label: Text(
                   controller.isUpdatingRoute
                       ? 'Rota Hesaplanıyor...'
-                      : 'Rotayı Güncelle (${controller.attendingCount} Öğrenci)',
+                      : (willCancelTrip
+                          ? 'Seferi İptal Et (0 Öğrenci)'
+                          : 'Rotayı Güncelle (${controller.attendingCount} Öğrenci)'),
                 ),
               ),
             ],
@@ -208,26 +290,31 @@ class AttendanceScreen extends StatelessWidget {
   }
 }
 
-class _SavingsBanner extends StatelessWidget {
-  const _SavingsBanner({
+class _RouteSummaryBanner extends StatelessWidget {
+  const _RouteSummaryBanner({
     required this.route,
+    required this.schoolName,
     required this.dateLabel,
     required this.attendingCount,
     required this.totalCount,
+    required this.busCapacity,
+    required this.isTripCancelled,
     required this.hasPendingChanges,
   });
 
   final OptimizeRouteResult? route;
+  final String schoolName;
   final String dateLabel;
   final int attendingCount;
   final int totalCount;
+  final int busCapacity;
+  final bool isTripCancelled;
   final bool hasPendingChanges;
 
   @override
   Widget build(BuildContext context) {
     final skippedCount = route?.skippedStudentIds.length ?? 0;
-    final hasSavings = skippedCount > 0 && (route?.savedDurationMin ?? 0) > 0;
-    final accent = hasSavings ? AppTheme.savingsGreen : AppTheme.primaryBlue;
+    final accent = isTripCancelled ? AppTheme.emergencyRed : AppTheme.primaryBlue;
 
     return Container(
       key: const Key('savings_banner'),
@@ -243,8 +330,8 @@ class _SavingsBanner extends StatelessWidget {
           Row(
             children: [
               Icon(
-                hasSavings
-                    ? Icons.eco_rounded
+                isTripCancelled
+                    ? Icons.cancel_rounded
                     : Icons.directions_bus_filled_rounded,
                 color: accent,
                 size: 22,
@@ -252,9 +339,11 @@ class _SavingsBanner extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  hasSavings
-                      ? '$dateLabel • Durak Atlama Tasarrufu'
-                      : '$dateLabel • Güzergah Özeti',
+                  isTripCancelled
+                      ? '$dateLabel • SEFER İPTAL EDİLDİ'
+                      : '$dateLabel • $schoolName',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w800,
@@ -285,36 +374,40 @@ class _SavingsBanner extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            route?.summaryText ??
-                '$attendingCount/$totalCount öğrenci aktif güzergahta.',
+            isTripCancelled
+                ? 'Gelecek öğrenci olmadığı için bu tarihteki servis seferi iptal edildi.'
+                : (route?.summaryText ??
+                    '$attendingCount/$totalCount öğrenci aktif güzergahta.'),
             style: const TextStyle(
-              fontSize: 13,
+              fontSize: 12.5,
               fontWeight: FontWeight.w600,
               color: AppTheme.textPrimary,
             ),
           ),
-          if (route != null) ...[
+          if (!isTripCancelled) ...[
             const SizedBox(height: 10),
             Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
+                if (route != null)
+                  _MetricBadge(
+                    icon: Icons.route_rounded,
+                    text:
+                        '${route!.totalDistanceKm.toStringAsFixed(1)} km • ${route!.totalDurationMin.toStringAsFixed(1)} dk',
+                    color: AppTheme.primaryBlue,
+                  ),
                 _MetricBadge(
-                  icon: Icons.timer_outlined,
-                  text: '+${route!.savedDurationMin.toStringAsFixed(1)} dk kazanç',
+                  icon: Icons.event_seat_rounded,
+                  text: 'Kapasite: $totalCount/$busCapacity kişi',
                   color: AppTheme.savingsGreen,
                 ),
-                _MetricBadge(
-                  icon: Icons.local_gas_station_rounded,
-                  text: '${route!.savedFuelLiters.toStringAsFixed(2)} L yakıt',
-                  color: AppTheme.savingsGreen,
-                ),
-                _MetricBadge(
-                  icon: Icons.route_rounded,
-                  text:
-                      '${route!.totalDistanceKm.toStringAsFixed(1)} km • ${route!.totalDurationMin.toStringAsFixed(1)} dk',
-                  color: AppTheme.primaryBlue,
-                ),
+                if (skippedCount > 0)
+                  _MetricBadge(
+                    icon: Icons.remove_circle_outline_rounded,
+                    text: '$skippedCount durak çıkarıldı',
+                    color: AppTheme.warningAmber,
+                  ),
               ],
             ),
           ],
@@ -332,6 +425,7 @@ class _StudentAttendanceCard extends StatelessWidget {
     required this.stopOrder,
     required this.onChanged,
     required this.onToggleBoarded,
+    required this.onRemove,
   });
 
   final StudentModel student;
@@ -340,6 +434,7 @@ class _StudentAttendanceCard extends StatelessWidget {
   final int? stopOrder;
   final ValueChanged<bool> onChanged;
   final VoidCallback onToggleBoarded;
+  final VoidCallback onRemove;
 
   void _showHealthDialog(BuildContext context) {
     showDialog<void>(
@@ -546,6 +641,19 @@ class _StudentAttendanceCard extends StatelessWidget {
                 value: attending,
                 activeThumbColor: AppTheme.savingsGreen,
                 onChanged: onChanged,
+              ),
+              IconButton(
+                key: Key('remove_student_${student.id}'),
+                tooltip: 'Öğrenciyi Listeden Çıkar',
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                icon: const Icon(
+                  Icons.delete_outline_rounded,
+                  size: 19,
+                  color: AppTheme.textSecondary,
+                ),
+                onPressed: onRemove,
               ),
             ],
           ),

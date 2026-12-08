@@ -193,9 +193,9 @@ void main() {
               driverPlate: '27 S 1042',
               school: const SchoolModel(
                 name: 'Gaziantep Anadolu Lisesi',
-                address: 'Şehitkamil',
-                lat: 37.0662,
-                lng: 37.3833,
+                address: 'Güvenevler Mah., Şehitkamil',
+                lat: 37.088579,
+                lng: 37.347790,
               ),
               students: const [
                 StudentModel(
@@ -235,12 +235,12 @@ void main() {
               activePolyline: const [
                 [37.0812, 37.3185],
                 [37.0785, 37.3264],
-                [37.0662, 37.3833],
+                [37.088579, 37.347790],
               ],
               previousPolyline: const [
                 [37.0812, 37.3185],
                 [37.0684, 37.3389],
-                [37.0662, 37.3833],
+                [37.088579, 37.347790],
               ],
               tileProvider: _FakeTileProvider(),
             ),
@@ -363,6 +363,117 @@ void main() {
       );
       expect(afterPassLayer.polylines[1].color, AppTheme.primaryBlue);
       expect(find.text('Geçilen Yol'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Şoför kapasite ve gerçek okul seçimi, öğrenci ekle/çıkar ve tüm öğrenciler gelmeyince sefer iptali',
+    (WidgetTester tester) async {
+      final controller = KdsController();
+      addTearDown(controller.dispose);
+      await tester.runAsync(controller.initialize);
+
+      // Başlangıç okul koordinatı Antep Kalesi değil Gaziantep Anadolu Lisesi olmalı
+      expect(controller.school.name, 'Gaziantep Anadolu Lisesi');
+      expect(controller.school.lat, closeTo(37.088579, 0.001));
+      expect(controller.school.lng, closeTo(37.347790, 0.001));
+
+      // 1. Şoför girişinde 13 kişilik otobüs ve Gaziantep TOBB Fen Lisesi seçimi
+      final targetSchool = gaziantepRealSchools[1]; // Gaziantep TOBB Fen Lisesi
+      final loginErr = controller.loginAsDriver(
+        plateOrCode: '27 S 1042',
+        pin: '1234',
+        capacity: 13,
+        targetSchool: targetSchool,
+      );
+      expect(loginErr, isNull);
+      expect(controller.busCapacity, 13);
+      expect(controller.school.name, 'Gaziantep TOBB Fen Lisesi');
+      expect(controller.school.lat, closeTo(37.018265, 0.001));
+      expect(controller.school.lng, closeTo(37.388748, 0.001));
+
+      // 2. Yeni öğrenci ekleme (veli adı, veli tel, öğrenci no ile 12 -> 13)
+      final addOk = await tester.runAsync(
+        () => controller.addStudent(
+          name: 'Emirhan Kaya',
+          stopName: 'Binevler Meydanı',
+          lat: 37.0472,
+          lng: 37.3395,
+          parentName: 'Ayşe Kaya',
+          parentPhone: '0532 555 44 33',
+          studentCode: '2045',
+        ),
+      );
+      expect(addOk, isNull);
+      expect(controller.students.length, 13);
+      expect(controller.students.last.parentName, 'Ayşe Kaya');
+      expect(controller.students.last.parentPhone, '0532 555 44 33');
+      expect(controller.students.last.studentCode, '2045');
+
+      final capacityFullErr = await tester.runAsync(
+        () => controller.addStudent(
+          name: 'Fazla Öğrenci',
+          stopName: 'Karataş',
+          lat: 37.0245,
+          lng: 37.3418,
+        ),
+      );
+      expect(capacityFullErr, isNotNull);
+      expect(capacityFullErr, contains('kapasitesi dolu'));
+
+      // 3. Öğrenci çıkarıldığında rota daha kısa olmalı
+      final distBeforeRemove = controller.activeRoute!.totalDistanceKm;
+      final addedId = controller.students.last.id;
+      await tester.runAsync(() => controller.removeStudent(addedId));
+      expect(controller.students.length, 12);
+      expect(controller.activeRoute!.totalDistanceKm, lessThan(distBeforeRemove));
+
+      // 4. Tüm öğrenciler gelmeyecek işaretlendiğinde sefer iptal olmalı
+      for (final s in List<StudentModel>.from(controller.students)) {
+        await tester.runAsync(
+          () => controller.toggleStudentAttendance(s.id, false),
+        );
+      }
+      await tester.runAsync(controller.applyAttendanceAndOptimizeRoute);
+      expect(controller.isTripCancelled, isTrue);
+      expect(controller.activeRoute, isNull);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => DriverMapScreen(
+                controller: controller,
+                onOpenEmergency: () {},
+                tileProvider: _FakeTileProvider(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('trip_cancelled_card_banner')), findsOneWidget);
+      final cancelledLayer =
+          tester.widget<PolylineLayer>(find.byType(PolylineLayer));
+      expect(cancelledLayer.polylines, isEmpty);
+
+      // 5. Tek öğrenci tekrar aktif yapıldığında otobüs konumu bozulmadan kısa rota oluşmalı
+      final startLat = controller.busLocation.lat;
+      final startLng = controller.busLocation.lng;
+      await tester.runAsync(
+        () => controller.toggleStudentAttendance(controller.students.first.id, true),
+      );
+      await tester.runAsync(controller.applyAttendanceAndOptimizeRoute);
+      await tester.pumpAndSettle();
+
+      expect(controller.isTripCancelled, isFalse);
+      expect(controller.activeRoute, isNotNull);
+      expect(controller.busLocation.lat, closeTo(startLat, 1e-6));
+      expect(controller.busLocation.lng, closeTo(startLng, 1e-6));
+      expect(controller.activeRoute!.orderedStopIds.length, 1);
     },
   );
 }

@@ -23,6 +23,8 @@ class DriverBottomSummaryCard extends StatelessWidget {
     required this.blockedCount,
     required this.isUpdatingRoute,
     required this.isTripStarted,
+    this.isTripCancelled = false,
+    this.busCapacity = 16,
     required this.onOpenEmergency,
     this.nextStopEtaMin,
     this.nextStopClock,
@@ -47,6 +49,8 @@ class DriverBottomSummaryCard extends StatelessWidget {
   final int blockedCount;
   final bool isUpdatingRoute;
   final bool isTripStarted;
+  final bool isTripCancelled;
+  final int busCapacity;
   final double? nextStopEtaMin;
   final String? nextStopClock;
   final VoidCallback onOpenEmergency;
@@ -78,6 +82,13 @@ class DriverBottomSummaryCard extends StatelessWidget {
           'TOPSIS ${emergency.topsisScore.toStringAsFixed(3)} • Yoğunluk %${emergency.occupancyPercent.toInt()}';
       accentColor = AppTheme.emergencyRed;
       leadingIcon = Icons.local_hospital_rounded;
+    } else if (isTripCancelled) {
+      headingLabel = 'SEFER İPTAL EDİLDİ';
+      primaryTitle = 'Gelecek Öğrenci Bulunmuyor';
+      secondaryText =
+          'Yoklama sekmesinden öğrenci ekleyebilir veya katılımı açabilirsiniz';
+      accentColor = AppTheme.emergencyRed;
+      leadingIcon = Icons.cancel_rounded;
     } else if (nextStudent != null) {
       final orderTag = nextStopOrder != null ? '#$nextStopOrder ' : '';
       headingLabel =
@@ -286,15 +297,17 @@ class DriverBottomSummaryCard extends StatelessWidget {
               Expanded(
                 child: _SummaryMetricTile(
                   icon: Icons.people_alt_rounded,
-                  label: 'Öğrenci',
+                  label: 'Kapasite ($busCapacity)',
                   value: '$attendingCount/$totalStudentCount',
-                  color: AppTheme.savingsGreen,
+                  color: isTripCancelled
+                      ? AppTheme.emergencyRed
+                      : AppTheme.savingsGreen,
                 ),
               ),
             ],
           ),
 
-          // Alt aksiyon satırı: Sefere Başla / Canlı Sefer Kontrolleri veya Acil Bitir
+          // Alt aksiyon satırı: Sefer İptali / Sefere Başla / Canlı Sefer Kontrolleri veya Acil Bitir
           if (isEmergency && onClearEmergency != null) ...[
             const SizedBox(height: 9),
             SizedBox(
@@ -315,6 +328,39 @@ class DriverBottomSummaryCard extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+              ),
+            ),
+          ] else if (isTripCancelled) ...[
+            const SizedBox(height: 9),
+            Container(
+              key: const Key('trip_cancelled_card_banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF5F5),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppTheme.emergencyRed.withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.cancel_outlined,
+                    size: 18,
+                    color: AppTheme.emergencyRed,
+                  ),
+                  SizedBox(width: 8),
+                  Text(
+                    'Sefer İptal Edildi • Tüm Öğrenciler Gelmiyor',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w800,
+                      color: AppTheme.emergencyRedDark,
+                    ),
+                  ),
+                ],
               ),
             ),
           ] else if (!isEmergency) ...[

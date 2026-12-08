@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/student_management_sheet.dart';
 
 /// İki Taraflı Kapalı Sistem Giriş Ekranı (Şoför & Veli/Öğrenci).
 ///
@@ -26,15 +27,29 @@ class _LoginScreenState extends State<LoginScreen> {
 
   final _driverPlateController = TextEditingController(text: '27 S 1042');
   final _driverPinController = TextEditingController(text: '1234');
+  late final TextEditingController _driverCapacityController;
+  late SchoolModel _selectedSchool;
 
   final _parentIdController = TextEditingController();
   final _parentPhoneController = TextEditingController();
   final _parentPinController = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    _driverCapacityController =
+        TextEditingController(text: '${widget.controller.busCapacity}');
+    final matchIdx = gaziantepRealSchools
+        .indexWhere((s) => s.name == widget.controller.school.name);
+    _selectedSchool =
+        matchIdx != -1 ? gaziantepRealSchools[matchIdx] : gaziantepRealSchools.first;
+  }
+
+  @override
   void dispose() {
     _driverPlateController.dispose();
     _driverPinController.dispose();
+    _driverCapacityController.dispose();
     _parentIdController.dispose();
     _parentPhoneController.dispose();
     _parentPinController.dispose();
@@ -46,9 +61,18 @@ class _LoginScreenState extends State<LoginScreen> {
 
     String? error;
     if (_selectedRole == UserRole.driver) {
+      final parsedCap = int.tryParse(_driverCapacityController.text.trim());
+      if (parsedCap == null || parsedCap < 4 || parsedCap > 55) {
+        setState(
+          () => _formError = 'Lütfen geçerli bir otobüs kapasitesi girin (4-55 kişi).',
+        );
+        return;
+      }
       error = widget.controller.loginAsDriver(
         plateOrCode: _driverPlateController.text,
         pin: _driverPinController.text,
+        capacity: parsedCap,
+        targetSchool: _selectedSchool,
       );
     } else if (_isActivationMode) {
       error = widget.controller.activateRegisteredParent(
@@ -309,6 +333,105 @@ class _LoginScreenState extends State<LoginScreen> {
                                   ),
                                 ),
                                 border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            TextField(
+                              key: const Key('driver_capacity_field'),
+                              controller: _driverCapacityController,
+                              keyboardType: TextInputType.number,
+                              onChanged: (val) {
+                                final parsed = int.tryParse(val.trim());
+                                if (parsed != null && parsed >= 4 && parsed <= 55) {
+                                  widget.controller.updateBusCapacity(parsed);
+                                }
+                              },
+                              decoration: InputDecoration(
+                                labelText: 'Otobüs Kapasitesi (Kaç Kişilik)',
+                                hintText: 'Örn: 16',
+                                prefixIcon: const Icon(
+                                  Icons.event_seat_rounded,
+                                  size: 20,
+                                ),
+                                suffixText: 'kişilik',
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 6,
+                              children: const [14, 16, 19, 27].map((cap) {
+                                return ActionChip(
+                                  label: Text('$cap kişilik'),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () {
+                                    setState(() {
+                                      _driverCapacityController.text = '$cap';
+                                    });
+                                    widget.controller.updateBusCapacity(cap);
+                                  },
+                                );
+                              }).toList(),
+                            ),
+                            const SizedBox(height: 12),
+                            DropdownButtonFormField<SchoolModel>(
+                              key: const Key('driver_school_dropdown'),
+                              initialValue: _selectedSchool,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: 'Hedef Okul (Gerçek Okul Rotası)',
+                                prefixIcon:
+                                    const Icon(Icons.school_rounded, size: 20),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              items: gaziantepRealSchools
+                                  .map(
+                                    (s) => DropdownMenuItem<SchoolModel>(
+                                      value: s,
+                                      child: Text(
+                                        s.name,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: (school) {
+                                if (school != null) {
+                                  setState(() => _selectedSchool = school);
+                                }
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              key: const Key('login_manage_students_button'),
+                              onPressed: () async {
+                                final parsedCap = int.tryParse(
+                                  _driverCapacityController.text.trim(),
+                                );
+                                if (parsedCap != null &&
+                                    parsedCap >= 4 &&
+                                    parsedCap <= 55) {
+                                  widget.controller.updateBusCapacity(parsedCap);
+                                }
+                                await showDriverStudentSetupSheet(
+                                  context,
+                                  widget.controller,
+                                );
+                                if (mounted) setState(() {});
+                              },
+                              icon: const Icon(Icons.groups_rounded, size: 19),
+                              label: Text(
+                                'Öğrencileri Gir / Düzenle (${widget.controller.students.length}/${widget.controller.busCapacity} kişi)',
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                minimumSize: const Size.fromHeight(44),
+                                shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(12),
                                 ),
                               ),
