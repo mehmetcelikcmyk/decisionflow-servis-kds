@@ -1,5 +1,5 @@
 from typing import List, Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Coordinate(BaseModel):
@@ -79,6 +79,7 @@ class HospitalRankingItem(BaseModel):
     eta_min: float
     occupancy_percent: float
     pediatric_er_score: float
+    case_match_score: float
     reason: str
     polyline: List[List[float]]
 
@@ -90,9 +91,19 @@ class EmergencyHospitalResponse(BaseModel):
 
 class WhatIfRequest(BaseModel):
     bus_location: Coordinate
-    attending_student_ids: List[int]
+    attending_student_ids: List[int] = Field(min_length=1)
     traffic_multiplier: float = Field(1.0, ge=0.5, le=3.0)
     blocked_points: List[BlockedPoint] = Field(default_factory=list)
+
+    @field_validator("attending_student_ids")
+    @classmethod
+    def validate_student_ids(cls, value):
+        if len(value) != len(set(value)):
+            raise ValueError("Öğrenci ID listesinde tekrar bulunamaz.")
+        if any(student_id <= 0 for student_id in value):
+            raise ValueError("Öğrenci ID değerleri pozitif olmalıdır.")
+        return value
+
 
 
 class ScenarioMetrics(BaseModel):

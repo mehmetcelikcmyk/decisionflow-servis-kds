@@ -44,6 +44,22 @@ async def run_tests():
         )
         assert r.status_code == 200, r.text
         opt = r.json()
+
+        # Dinamik durak atlama kontrolleri
+        assert set(opt["skipped_student_ids"]) == {4, 7}
+
+        assert set(opt["ordered_stop_ids"]) == {
+            1, 2, 3, 5, 6, 8, 9, 10, 11, 12
+        }
+
+        assert len(opt["ordered_stop_ids"]) == 10
+        assert len(set(opt["ordered_stop_ids"])) == 10
+
+        assert opt["saved_duration_min"] >= 0
+        assert opt["saved_fuel_liters"] >= 0
+
+        assert "2 gelmeyen öğrenci" in opt["summary_text"]
+
         print(
             "5. OPTIMIZE OK:",
             "provider=", opt["provider"],
@@ -78,7 +94,13 @@ async def run_tests():
                 "bus_location": {"lat": 37.0812, "lng": 37.3185},
                 "attending_student_ids": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
                 "traffic_multiplier": 1.35,
-                "blocked_points": [{"lat": 37.0695, "lng": 37.3586, "reason": "Ana cadde kapali"}],
+                "blocked_points": [
+                    {
+                        "lat": 37.0695,
+                        "lng": 37.3586,
+                        "reason": "Ana cadde kapali",
+                    }
+                ],
             },
         )
         assert r.status_code == 200, r.text

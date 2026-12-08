@@ -1,5 +1,6 @@
 from typing import Dict, List, Tuple
 import numpy as np
+import asyncio
 
 from .models import (
     BlockedPoint,
@@ -88,13 +89,49 @@ def order_stops_nearest_neighbor(
 
 
 def _get_case_match_score(hospital: Hospital, emergency_type: str) -> float:
+    """Hastanenin acil durum türüne uygunluk puanını döndürür."""
+
     mapping = {
         "bayilma": (hospital.pediatric_er_score + hospital.allergy_score) / 2.0,
         "travma": hospital.trauma_score,
         "alerji": hospital.allergy_score,
         "yuksek_ates": hospital.fever_score,
     }
-    return mapping.get(emergency_type, hospital.pediatric_er_score)
+
+    if emergency_type not in mapping:
+        raise ValueError(
+            f"Desteklenmeyen acil durum türü: {emergency_type}"
+        )
+
+    return mapping[emergency_type]
+
+def _validate_weights(weights: EmergencyWeights) -> np.ndarray:
+    """Ağırlıkları kontrol eder ve normalize eder."""
+
+    raw_weights = np.array(
+        [
+            weights.duration,
+            weights.occupancy,
+            weights.pediatric_er,
+            weights.case_match,
+        ],
+        dtype=float,
+    )
+
+    if not np.all(np.isfinite(raw_weights)):
+        raise ValueError("Ağırlıklar geçerli sayısal değerler olmalıdır.")
+
+    if np.any(raw_weights < 0):
+        raise ValueError("Ağırlıklar negatif olamaz.")
+
+    total = raw_weights.sum()
+
+    if total <= 0:
+        raise ValueError(
+            "TOPSIS ağırlıklarının toplamı sıfırdan büyük olmalıdır."
+        )
+
+    return raw_weights / total
 
 
 def _build_reason_text(
@@ -102,20 +139,52 @@ def _build_reason_text(
     min_eta: float,
     occupancy: float,
     pediatric_er: float,
+    case_match: float,
     is_top: bool,
 ) -> str:
+
+    details = [
+        f"tahmini varış süresi {item_eta:.1f} dakika",
+        f"acil servis doluluğu %{occupancy:.0f}",
+        f"çocuk acil uygunluğu {pediatric_er:.1f}/10",
+        f"vaka uyumu {case_match:.1f}/10",
+    ]
+
     if is_top:
-        if item_eta <= min_eta + 1.5 and occupancy <= 55:
-            return "Varış süresi kısa ve acil yoğunluğu düşük olduğu için birinci sırada önerildi."
-        if item_eta > min_eta + 1.5:
-            diff = round(item_eta - min_eta, 1)
-            return f"En yakın hastaneden {diff} dakika daha uzak ancak yoğunluğu daha düşük ve çocuk acil puanı yüksek."
-        return "Varış süresi, çocuk acil uygunluğu ve yoğunluk dengesi en yüksek seçenek."
+        return (
+            "TOPSIS değerlendirmesinde en yüksek puanı aldı. "
+            + ", ".join(details)
+            + "."
+        )
+
+    reasons = []
+
+    if item_eta > min_eta + 1.5:
+        reasons.append(
+            f"en hızlı seçeneğe göre {item_eta - min_eta:.1f} dakika daha uzakta"
+        )
+
     if occupancy >= 75:
-        return "Acil servis yoğunluğu yüksek olduğu için alternatif sırada tutuldu."
-    if pediatric_er >= 9:
-        return "Çocuk acil donanımı güçlü ancak toplam varış ve yoğunluk puanı geride kaldı."
-    return "Alternatif hastane olarak değerlendirildi."
+        reasons.append("acil servis doluluğu yüksek")
+
+    if pediatric_er < 5:
+        reasons.append("çocuk acil uygunluk puanı düşük")
+
+    if case_match < 5:
+        reasons.append("vaka türüne uygunluk puanı düşük")
+
+    if not reasons:
+        reasons.append(
+            "diğer hastanelere kıyasla toplam kriter dengesi daha düşük"
+        )
+
+    return (
+        "Alternatif sırada değerlendirildi: "
+        + "; ".join(reasons)
+        + ". "
+        + ", ".join(details)
+        + "."
+    )
 
 
 async def rank_hospitals_topsis(
@@ -125,83 +194,140 @@ async def rank_hospitals_topsis(
     weights: EmergencyWeights,
     route_provider: RouteProvider,
 ) -> List[HospitalRankingItem]:
-    """TOPSIS cok kriterli karar verme algoritmasi ile hastaneleri puanlar.
-    Kriter 0 Varis Suresi dk (maliyet)
-    Kriter 1 Acil Yogunlugu yuzde (maliyet)
-    Kriter 2 Cocuk Acil Uygunlugu 0-10 (fayda)
-    Kriter 3 Vaka Uyumu 0-10 (fayda)
     """
-    route_infos: List[Tuple[Hospital, float, float, List[List[float]]]] = []
-    for hosp in hospitals:
-        res = await route_provider.get_route(
-            [(bus_location.lat, bus_location.lng), (hosp.lat, hosp.lng)]
-        )
-        route_infos.append((hosp, res.distance_km, max(res.duration_min, 1.0), res.polyline))
+    TOPSIS ile hastaneleri sıralar.
 
+    Kriterler:
+    1. Varış süresi: Maliyet
+    2. Acil yoğunluğu: Maliyet
+    3. Çocuk acil uygunluğu: Fayda
+    4. Vaka uyumu: Fayda
+    """
+
+    # Hastane yoksa boş liste döndür.
+    if not hospitals:
+        return []
+
+    # Ağırlıkları doğrula ve normalize et.
+    w = _validate_weights(weights)
+
+    # Acil durum türünü ve vaka uyumlarını kontrol et.
+    case_scores = [
+        _get_case_match_score(hospital, emergency_type)
+        for hospital in hospitals
+    ]
+
+    # Hastane rotalarını eş zamanlı hesapla.
+    route_results = await asyncio.gather(
+        *[
+            route_provider.get_route(
+                [
+                    (bus_location.lat, bus_location.lng),
+                    (hospital.lat, hospital.lng),
+                ]
+            )
+            for hospital in hospitals
+        ]
+    )
+
+    route_infos = []
+
+    for hospital, result, case_score in zip(
+        hospitals, route_results, case_scores
+    ):
+        route_infos.append(
+            (
+                hospital,
+                result.distance_km,
+                max(result.duration_min, 1.0),
+                result.polyline,
+                case_score,
+            )
+        )
+
+    # Karar matrisi oluştur.
     matrix = np.array(
         [
             [
                 eta,
-                max(hosp.occupancy_percent, 1.0),
-                hosp.pediatric_er_score,
-                _get_case_match_score(hosp, emergency_type),
+                max(hospital.occupancy_percent, 1.0),
+                hospital.pediatric_er_score,
+                case_score,
             ]
-            for hosp, _, eta, _ in route_infos
+            for hospital, _, eta, _, case_score in route_infos
         ],
         dtype=float,
     )
 
-    # Vektor normalizasyonu
+    # Vektör normalizasyonu.
     norms = np.linalg.norm(matrix, axis=0)
     norms = np.where(norms == 0, 1.0, norms)
     normalized = matrix / norms
 
-    raw_w = np.array(
-        [weights.duration, weights.occupancy, weights.pediatric_er, weights.case_match],
-        dtype=float,
-    )
-    w_sum = raw_w.sum()
-    w = raw_w / w_sum if w_sum > 0 else np.array([0.40, 0.25, 0.20, 0.15])
-
+    # Ağırlıklı normalize karar matrisi.
     weighted = normalized * w
 
-    # Ideal pozitif ve ideal negatif cozumler (ilk 2 kriter maliyet, son 2 kriter fayda)
+    # İlk iki kriter maliyet, son iki kriter fayda kriteridir.
     is_benefit = [False, False, True, True]
+
     ideal_best = np.array(
-        [weighted[:, j].max() if is_benefit[j] else weighted[:, j].min() for j in range(4)]
-    )
-    ideal_worst = np.array(
-        [weighted[:, j].min() if is_benefit[j] else weighted[:, j].max() for j in range(4)]
+        [
+            weighted[:, j].max() if is_benefit[j]
+            else weighted[:, j].min()
+            for j in range(4)
+        ]
     )
 
+    ideal_worst = np.array(
+        [
+            weighted[:, j].min() if is_benefit[j]
+            else weighted[:, j].max()
+            for j in range(4)
+        ]
+    )
+
+    # İdeal çözümlere uzaklıklar.
     dist_best = np.linalg.norm(weighted - ideal_best, axis=1)
     dist_worst = np.linalg.norm(weighted - ideal_worst, axis=1)
-    denom = dist_best + dist_worst
-    scores = np.where(denom == 0, 0.5, dist_worst / denom)
 
-    min_eta = min(eta for _, _, eta, _ in route_infos)
-    order_indices = np.argsort(-scores)
+    denominator = dist_best + dist_worst
 
-    rankings: List[HospitalRankingItem] = []
+    scores = np.divide(
+        dist_worst,
+        denominator,
+        out=np.full_like(dist_worst, 0.5),
+        where=denominator != 0,
+    )
+
+    # En kısa varış süresi.
+    min_eta = min(info[2] for info in route_infos)
+
+    # Büyük TOPSIS puanı daha iyi sonucu gösterir.
+    order_indices = np.argsort(-scores, kind="stable")
+
+    rankings = []
+
     for rank_pos, idx in enumerate(order_indices):
-        hosp, dist_km, eta_min, polyline = route_infos[int(idx)]
-        score = round(float(scores[int(idx)]), 3)
+        hospital, distance, eta, polyline, case_score = route_infos[int(idx)]
+
         rankings.append(
             HospitalRankingItem(
-                hospital_id=hosp.id,
-                name=hosp.name,
-                topsis_score=score,
-                distance_km=dist_km,
-                eta_min=eta_min,
-                occupancy_percent=hosp.occupancy_percent,
-                pediatric_er_score=hosp.pediatric_er_score,
-                reason=_build_reason_text(
-                    eta_min,
-                    min_eta,
-                    hosp.occupancy_percent,
-                    hosp.pediatric_er_score,
-                    is_top=(rank_pos == 0),
-                ),
+                hospital_id=hospital.id,
+                name=hospital.name,
+                topsis_score=round(float(scores[idx]), 3),
+                distance_km=distance,
+                eta_min=eta,
+                occupancy_percent=hospital.occupancy_percent,
+                pediatric_er_score=hospital.pediatric_er_score,
+                case_match_score=case_score,
+               reason=_build_reason_text(
+    item_eta=eta,
+    min_eta=min_eta,
+    occupancy=hospital.occupancy_percent,
+    pediatric_er=hospital.pediatric_er_score,
+    case_match=case_score,
+    is_top=(rank_pos == 0),
+),
                 polyline=polyline,
             )
         )
