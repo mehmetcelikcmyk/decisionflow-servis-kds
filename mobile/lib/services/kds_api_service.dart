@@ -25,7 +25,10 @@ class KdsApiService {
   final http.Client _client;
 
   static const double _fuelLitersPerKm = 0.12;
-  static const Duration _timeout = Duration(seconds: 4);
+  static const double _boardingDwellMin = 0.7;
+  static const Duration _timeout = Duration(seconds: 5);
+  static const String _osrmBaseUrl =
+      'https://router.project-osrm.org/route/v1/driving';
 
   Map<String, dynamic>? _cachedSeed;
   Map<String, dynamic>? _cachedMocks;
@@ -48,7 +51,7 @@ class KdsApiService {
     final seed = await _loadSeed();
     final mocks = await _loadMocks();
 
-    final defaultBus = GeoPointModel.fromJson(
+    var defaultBus = GeoPointModel.fromJson(
       seed['default_bus_location'] as Map<String, dynamic>,
     );
     var school = SchoolModel.fromJson(seed['school'] as Map<String, dynamic>);
@@ -76,6 +79,11 @@ class KdsApiService {
         if (stRes.statusCode == 200 && hsRes.statusCode == 200) {
           final stJson = jsonDecode(stRes.body) as Map<String, dynamic>;
           final hsJson = jsonDecode(hsRes.body) as Map<String, dynamic>;
+          if (stJson['default_bus_location'] is Map<String, dynamic>) {
+            defaultBus = GeoPointModel.fromJson(
+              stJson['default_bus_location'] as Map<String, dynamic>,
+            );
+          }
           school =
               SchoolModel.fromJson(stJson['school'] as Map<String, dynamic>);
           students = (stJson['students'] as List<dynamic>)
@@ -162,8 +170,50 @@ class KdsApiService {
             )
             .timeout(_timeout);
         if (res.statusCode == 200) {
-          return OptimizeRouteResult.fromJson(
+          final parsed = OptimizeRouteResult.fromJson(
             jsonDecode(res.body) as Map<String, dynamic>,
+          );
+          if (parsed.stopEtaMinutes.isNotEmpty) return parsed;
+
+          // Backend yanıtı durak bazlı ETA içermiyorsa gerçek yol mesafe oranıyla doldur
+          final byId = {for (final s in allStudents) s.id: s};
+          final rawSegs = <double>[];
+          var prevLat = busLocation.lat;
+          var prevLng = busLocation.lng;
+          for (final id in parsed.orderedStopIds) {
+            final st = byId[id];
+            if (st == null) continue;
+            rawSegs.add(math.max(_haversineKm(prevLat, prevLng, st.lat, st.lng), 0.15));
+            prevLat = st.lat;
+            prevLng = st.lng;
+          }
+          final toSchool =
+              math.max(_haversineKm(prevLat, prevLng, school.lat, school.lng), 0.15);
+          final sumSeg = rawSegs.fold<double>(0.0, (a, b) => a + b) + toSchool;
+          final etaMap = <int, double>{};
+          final distMap = <int, double>{};
+          var cum = 0.0;
+          var segIdx = 0;
+          for (final id in parsed.orderedStopIds) {
+            if (!byId.containsKey(id)) continue;
+            cum += rawSegs[segIdx++];
+            final ratio = sumSeg > 0 ? cum / sumSeg : 0.5;
+            etaMap[id] = _round1(math.max(parsed.totalDurationMin * ratio, 1.0));
+            distMap[id] = _round1(parsed.totalDistanceKm * ratio);
+          }
+
+          return OptimizeRouteResult(
+            orderedStopIds: parsed.orderedStopIds,
+            skippedStudentIds: parsed.skippedStudentIds,
+            totalDistanceKm: parsed.totalDistanceKm,
+            totalDurationMin: parsed.totalDurationMin,
+            savedDurationMin: parsed.savedDurationMin,
+            savedFuelLiters: parsed.savedFuelLiters,
+            provider: parsed.provider,
+            polyline: parsed.polyline,
+            summaryText: parsed.summaryText,
+            stopEtaMinutes: etaMap,
+            stopDistanceKm: distMap,
           );
         }
       } catch (_) {
@@ -171,65 +221,151 @@ class KdsApiService {
       }
     }
 
-    // Örnek JSON verisiyle birebir eşleşen durum (4 ve 7 nolu öğrenciler gelmiyorsa)
     final attendingSet = attendingStudentIds.toSet();
     final skippedIds = allStudents
         .where((s) => !attendingSet.contains(s.id))
         .map((s) => s.id)
         .toList();
 
-    if (blockedPoints.isEmpty &&
-        skippedIds.length == 2 &&
-        skippedIds.contains(4) &&
-        skippedIds.contains(7)) {
-      final mocks = await _loadMocks();
-      return OptimizeRouteResult.fromJson(
-        mocks['optimize_route_example'] as Map<String, dynamic>,
-      );
-    }
-
     final activeStudents =
         allStudents.where((s) => attendingSet.contains(s.id)).toList();
-    final orderedActive = _orderNearestNeighbor(busLocation, activeStudents);
+    final orderedActive = _orderNearestNeighbor(
+      busLocation,
+      activeStudents,
+      blockedPoints: blockedPoints,
+    );
     final orderedAll = _orderNearestNeighbor(busLocation, allStudents);
 
-    final activeDist = _estimateRouteDistanceKm(
-      busLocation,
-      orderedActive,
-      school,
+    // Gerçek yol/sokak güzergahı için durak + engel sapma ara noktalarını kur
+    final waypoints = _buildWaypointsWithDetours(
+      busLocation: busLocation,
+      orderedStudents: orderedActive,
+      school: school,
+      blockedPoints: blockedPoints,
     );
-    final allDist = _estimateRouteDistanceKm(busLocation, orderedAll, school);
 
-    // Durak başına ortalama biniş/bekleme süresi 1.4 dk + şehir içi sürüş ~28 km/saat
-    final activeDur = _round1((activeDist / 28.0) * 60.0 + activeStudents.length * 1.1);
-    final allDur = _round1((allDist / 28.0) * 60.0 + allStudents.length * 1.1);
+    // Önce gerçek OpenStreetMap / OSRM yol ağından sokak bazlı rota ve adım sürelerini çek
+    final osrm = await _fetchOsrmRoute(waypoints);
 
-    final savedMin = _round1(math.max(allDur - activeDur, 0.0));
-    final savedKm = math.max(allDist - activeDist, 0.0);
-    final savedFuel = _round2(savedKm * _fuelLitersPerKm + skippedIds.length * 0.05);
+    final allDistEstimate =
+        _estimateRouteDistanceKm(busLocation, orderedAll, school);
+    final allDurEstimate =
+        _round1((allDistEstimate / 28.0) * 60.0 + allStudents.length * _boardingDwellMin);
 
-    final polyline = <List<double>>[
-      [busLocation.lat, busLocation.lng],
-      ...orderedActive.map((s) => [s.lat, s.lng]),
-      [school.lat, school.lng],
-    ];
+    // Yoğun trafik engeli varsa gerçek yol süresine trafik gecikmesi yansıt
+    final heavyTrafficDelayMin = blockedPoints
+        .where((b) => b.isHeavyTraffic)
+        .length * 2.5;
 
-    final summary = skippedIds.isEmpty
-        ? 'Tüm ${activeStudents.length} öğrenci için en verimli sabah güzergahı oluşturuldu.'
-        : '${skippedIds.length} gelmeyen öğrenci rotadan çıkarıldı, '
-            '${savedMin.toStringAsFixed(1)} dakika ve '
-            '${savedFuel.toStringAsFixed(2)} litre yakıt tasarrufu sağlandı.';
+    final double totalDistanceKm;
+    final double totalDurationMin;
+    final String provider;
+    final List<List<double>> polyline;
+    final Map<int, double> stopEtaMinutes = {};
+    final Map<int, double> stopDistanceKm = {};
+
+    if (osrm != null && osrm.polyline.length >= 2) {
+      provider = 'osrm';
+      polyline = osrm.polyline;
+
+      // OSRM bacaklarından (legs) her öğrenci durağı için gerçek yol süresi & mesafesi
+      var cumDistKm = 0.0;
+      var cumDurMin = 0.0;
+      final legCount = math.min(osrm.legDistancesKm.length, waypoints.length - 1);
+      final perLegTrafficDelay =
+          legCount > 0 ? heavyTrafficDelayMin / legCount : 0.0;
+
+      for (var i = 0; i < legCount; i++) {
+        cumDistKm += osrm.legDistancesKm[i];
+        cumDurMin += osrm.legDurationsMin[i] + perLegTrafficDelay;
+        final targetStudentId = waypoints[i + 1].studentId;
+        if (targetStudentId != null) {
+          stopEtaMinutes[targetStudentId] = _round1(math.max(cumDurMin, 0.5));
+          stopDistanceKm[targetStudentId] = _round1(cumDistKm);
+          cumDurMin += _boardingDwellMin;
+        }
+      }
+
+      totalDistanceKm = _round1(cumDistKm > 0 ? cumDistKm : osrm.distanceKm);
+      totalDurationMin = _round1(
+        cumDurMin > 0
+            ? cumDurMin
+            : osrm.durationMin +
+                orderedActive.length * _boardingDwellMin +
+                heavyTrafficDelayMin,
+      );
+    } else {
+      // Çevrimdışı veya test ortamında yedek yol çarpanlı hesaplama
+      provider = 'fallback_local';
+      var cumDistKm = 0.0;
+      var cumDurMin = 0.0;
+      var prevLat = busLocation.lat;
+      var prevLng = busLocation.lng;
+
+      for (var i = 1; i < waypoints.length; i++) {
+        final wp = waypoints[i];
+        final segKm = _haversineKm(prevLat, prevLng, wp.lat, wp.lng) * 1.28;
+        final segMin = (segKm / 28.0) * 60.0;
+        cumDistKm += segKm;
+        cumDurMin += segMin;
+        if (wp.studentId != null) {
+          stopEtaMinutes[wp.studentId!] = _round1(math.max(cumDurMin, 0.5));
+          stopDistanceKm[wp.studentId!] = _round1(cumDistKm);
+          cumDurMin += _boardingDwellMin;
+        }
+        prevLat = wp.lat;
+        prevLng = wp.lng;
+      }
+
+      var obstacleExtraKm = 0.0;
+      var obstacleExtraMin = 0.0;
+      for (final blk in blockedPoints) {
+        if (blk.isHeavyTraffic) {
+          obstacleExtraKm += 0.45;
+          obstacleExtraMin += 2.6;
+        } else {
+          obstacleExtraKm += 0.95;
+          obstacleExtraMin += 3.2;
+        }
+      }
+
+      totalDistanceKm = _round1(cumDistKm + obstacleExtraKm);
+      totalDurationMin = _round1(cumDurMin + obstacleExtraMin);
+      polyline = waypoints.map((w) => [w.lat, w.lng]).toList();
+    }
+
+    final savedMin = _round1(math.max(allDurEstimate - totalDurationMin, 0.0));
+    final savedKm = math.max(allDistEstimate - totalDistanceKm, 0.0);
+    final savedFuel =
+        _round2(savedKm * _fuelLitersPerKm + skippedIds.length * 0.05);
+
+    final String summary;
+    if (blockedPoints.isNotEmpty) {
+      summary =
+          '${blockedPoints.length} yol engeli için gerçek yol ağı üzerinden alternatif rota hesaplandı '
+          '(${totalDistanceKm.toStringAsFixed(1)} km, ${totalDurationMin.toStringAsFixed(1)} dk).';
+    } else if (skippedIds.isEmpty) {
+      summary =
+          'Tüm ${activeStudents.length} öğrenci için gerçek yol güzergahı oluşturuldu '
+          '(${totalDistanceKm.toStringAsFixed(1)} km, ${totalDurationMin.toStringAsFixed(1)} dk).';
+    } else {
+      summary = '${skippedIds.length} gelmeyen öğrenci rotadan çıkarıldı, '
+          '${savedMin.toStringAsFixed(1)} dakika ve '
+          '${savedFuel.toStringAsFixed(2)} litre yakıt tasarrufu sağlandı.';
+    }
 
     return OptimizeRouteResult(
       orderedStopIds: orderedActive.map((s) => s.id).toList(),
       skippedStudentIds: skippedIds,
-      totalDistanceKm: _round1(activeDist),
-      totalDurationMin: activeDur,
+      totalDistanceKm: totalDistanceKm,
+      totalDurationMin: totalDurationMin,
       savedDurationMin: savedMin,
       savedFuelLiters: savedFuel,
-      provider: 'mock',
+      provider: provider,
       polyline: polyline,
       summaryText: summary,
+      stopEtaMinutes: stopEtaMinutes,
+      stopDistanceKm: stopDistanceKm,
     );
   }
 
@@ -265,16 +401,56 @@ class KdsApiService {
     }
 
     // Backend'deki kds_engine.py ile birebir aynı TOPSIS vektör normalizasyonu
-    final rankings = computeLocalTopsis(
+    final baseRankings = computeLocalTopsis(
       busLocation: busLocation,
       hospitals: hospitals,
       emergencyType: emergencyType,
       weights: activeWeights,
     );
 
+    // İlk 3 önerilen hastane için gerçek yol (OSRM) geometrisi ve sürüş süresini paralel çek
+    final enriched = await Future.wait(
+      baseRankings.asMap().entries.map((entry) async {
+        final idx = entry.key;
+        final item = entry.value;
+        if (idx >= 3) return item;
+        final hospIdx = hospitals.indexWhere((h) => h.id == item.hospitalId);
+        if (hospIdx == -1) return item;
+        return enrichHospitalRankingWithOsrm(
+          busLocation: busLocation,
+          hospital: hospitals[hospIdx],
+          ranking: item,
+        );
+      }),
+    );
+
     return EmergencyHospitalResponse(
-      recommendedHospitalId: rankings.first.hospitalId,
-      rankings: rankings,
+      recommendedHospitalId: enriched.first.hospitalId,
+      rankings: enriched,
+    );
+  }
+
+  /// Seçili hastane için gerçek OpenStreetMap/OSRM sokak geometrisi ve yol süresini getirir.
+  Future<HospitalRankingItem> enrichHospitalRankingWithOsrm({
+    required GeoPointModel busLocation,
+    required HospitalModel hospital,
+    required HospitalRankingItem ranking,
+  }) async {
+    final osrm = await _fetchOsrmRoute([
+      _RouteWaypoint(lat: busLocation.lat, lng: busLocation.lng),
+      _RouteWaypoint(lat: hospital.lat, lng: hospital.lng),
+    ]);
+    if (osrm == null || osrm.polyline.length < 2) return ranking;
+    return HospitalRankingItem(
+      hospitalId: ranking.hospitalId,
+      name: ranking.name,
+      topsisScore: ranking.topsisScore,
+      distanceKm: _round1(osrm.distanceKm),
+      etaMin: _round1(math.max(osrm.durationMin, 1.5)),
+      occupancyPercent: ranking.occupancyPercent,
+      pediatricErScore: ranking.pediatricErScore,
+      reason: ranking.reason,
+      polyline: osrm.polyline,
     );
   }
 
@@ -409,6 +585,14 @@ class KdsApiService {
     required String message,
   }) async {
     if (!useLiveBackend) return null;
+    // FastAPI NotificationCreateRequest Literal['acil_durum','rota_degisimi','durak_atlama']
+    const apiAllowedCategories = {
+      'acil_durum',
+      'rota_degisimi',
+      'durak_atlama',
+    };
+    final apiCategory =
+        apiAllowedCategories.contains(category) ? category : 'rota_degisimi';
     try {
       final res = await _client
           .post(
@@ -416,14 +600,21 @@ class KdsApiService {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({
               'target': target,
-              'category': category,
+              'category': apiCategory,
               'message': message,
             }),
           )
           .timeout(_timeout);
       if (res.statusCode == 200) {
-        return NotificationItemModel.fromJson(
+        final parsed = NotificationItemModel.fromJson(
           jsonDecode(res.body) as Map<String, dynamic>,
+        );
+        return NotificationItemModel(
+          id: parsed.id,
+          timestamp: parsed.timestamp,
+          target: parsed.target,
+          category: category,
+          message: parsed.message,
         );
       }
     } catch (_) {
@@ -598,10 +789,338 @@ class KdsApiService {
     return 'Alternatif hastane olarak değerlendirildi.';
   }
 
+  /// Engelli veya yoğun yol segmentlerinin etrafından dolaşan alternatif
+  /// güzergah ara noktaları üretir (eski kesikli gri rota ile görsel ayrım için).
+  List<List<double>> applyObstacleDetours(
+    List<List<double>> basePolyline,
+    List<BlockedPointModel> blockedPoints,
+  ) {
+    if (basePolyline.length < 2 || blockedPoints.isEmpty) {
+      return basePolyline;
+    }
+
+    final result = <List<double>>[basePolyline.first];
+    var detourInserted = false;
+
+    for (var i = 0; i < basePolyline.length - 1; i++) {
+      final p1 = basePolyline[i];
+      final p2 = basePolyline[i + 1];
+      final midLat = (p1[0] + p2[0]) / 2.0;
+      final midLng = (p1[1] + p2[1]) / 2.0;
+
+      BlockedPointModel? nearby;
+      var bestDist = double.infinity;
+      for (final blk in blockedPoints) {
+        final d = _haversineKm(midLat, midLng, blk.lat, blk.lng);
+        if (d < 1.15 && d < bestDist) {
+          bestDist = d;
+          nearby = blk;
+        }
+      }
+
+      if (nearby != null) {
+        final dLat = p2[0] - p1[0];
+        final dLng = p2[1] - p1[1];
+        final len = math.sqrt(dLat * dLat + dLng * dLng);
+        // Segment yönüne dik yan yol sapması (~450-650m)
+        final perpLat = len > 1e-6 ? -dLng / len : 1.0;
+        final perpLng = len > 1e-6 ? dLat / len : 0.0;
+
+        // Engelin aksi yönüne sap
+        final toBlkLat = nearby.lat - midLat;
+        final toBlkLng = nearby.lng - midLng;
+        final dot = toBlkLat * perpLat + toBlkLng * perpLng;
+        final sign = dot >= 0 ? -1.0 : 1.0;
+        final offset = nearby.isHeavyTraffic ? 0.0042 : 0.0062;
+
+        result.add([
+          midLat + sign * perpLat * offset,
+          midLng + sign * perpLng * offset,
+        ]);
+        detourInserted = true;
+      }
+
+      result.add(p2);
+    }
+
+    // Engel uzak bir noktaya konulduysa en yakın segmente küçük bir alternatif yay ekle
+    if (!detourInserted && basePolyline.length >= 3) {
+      final blk = blockedPoints.last;
+      var closestSeg = 0;
+      var closestDist = double.infinity;
+      for (var i = 0; i < basePolyline.length - 1; i++) {
+        final midLat = (basePolyline[i][0] + basePolyline[i + 1][0]) / 2.0;
+        final midLng = (basePolyline[i][1] + basePolyline[i + 1][1]) / 2.0;
+        final d = _haversineKm(midLat, midLng, blk.lat, blk.lng);
+        if (d < closestDist) {
+          closestDist = d;
+          closestSeg = i;
+        }
+      }
+      final p1 = basePolyline[closestSeg];
+      final p2 = basePolyline[closestSeg + 1];
+      final midLat = (p1[0] + p2[0]) / 2.0;
+      final midLng = (p1[1] + p2[1]) / 2.0;
+      final dLat = p2[0] - p1[0];
+      final dLng = p2[1] - p1[1];
+      final len = math.sqrt(dLat * dLat + dLng * dLng);
+      final perpLat = len > 1e-6 ? -dLng / len : 1.0;
+      final perpLng = len > 1e-6 ? dLat / len : 0.0;
+      final toBlkLat = blk.lat - midLat;
+      final toBlkLng = blk.lng - midLng;
+      final sign = (toBlkLat * perpLat + toBlkLng * perpLng) >= 0 ? -1.0 : 1.0;
+      result.insert(closestSeg + 1, [
+        midLat + sign * perpLat * 0.0052,
+        midLng + sign * perpLng * 0.0052,
+      ]);
+    }
+
+    return result;
+  }
+
+  /// Senaryo (Ne Olurdu) önizlemesi için gerçek sokaklardan geçen alternatif rota üretir.
+  Future<List<List<double>>> fetchScenarioAlternativePolyline({
+    required GeoPointModel busLocation,
+    required SchoolModel school,
+    required List<StudentModel> orderedStudents,
+    required bool mainRoadBlocked,
+    required List<List<double>> fallbackBaselinePolyline,
+  }) async {
+    final scenarioBlocks = mainRoadBlocked
+        ? const [
+            BlockedPointModel(
+              lat: 37.0680,
+              lng: 37.3520,
+              reason: 'Ana cadde kapalı',
+            ),
+          ]
+        : const [
+            BlockedPointModel(
+              lat: 37.0715,
+              lng: 37.3510,
+              reason: 'Yoğun sabah trafiği',
+              type: 'heavy_traffic',
+            ),
+          ];
+
+    final waypoints = _buildWaypointsWithDetours(
+      busLocation: busLocation,
+      orderedStudents: orderedStudents,
+      school: school,
+      blockedPoints: scenarioBlocks,
+    );
+    final osrm = await _fetchOsrmRoute(waypoints);
+    if (osrm != null && osrm.polyline.length >= 2) {
+      return osrm.polyline;
+    }
+
+    return buildScenarioAlternativePolyline(
+      baselinePolyline: fallbackBaselinePolyline,
+      mainRoadBlocked: mainRoadBlocked,
+    );
+  }
+
+  /// OSRM yol ağından gerçek sokak/cadde geometrisi ve bacak sürelerini çeker.
+  Future<_OsrmRouteData?> _fetchOsrmRoute(
+    List<_RouteWaypoint> waypoints,
+  ) async {
+    if (waypoints.length < 2) return null;
+    final coordStr = waypoints
+        .map((w) => '${w.lng.toStringAsFixed(6)},${w.lat.toStringAsFixed(6)}')
+        .join(';');
+    final uri = Uri.parse(
+      '$_osrmBaseUrl/$coordStr?overview=full&geometries=geojson&steps=false',
+    );
+    try {
+      final res = await _client.get(uri).timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      final payload = jsonDecode(res.body) as Map<String, dynamic>;
+      if (payload['code'] != 'Ok') return null;
+      final routes = payload['routes'] as List<dynamic>?;
+      if (routes == null || routes.isEmpty) return null;
+
+      final route = routes.first as Map<String, dynamic>;
+      final distanceKm = ((route['distance'] as num).toDouble()) / 1000.0;
+      final durationMin = ((route['duration'] as num).toDouble()) / 60.0;
+      final geometry = route['geometry'] as Map<String, dynamic>;
+      final rawCoords = geometry['coordinates'] as List<dynamic>;
+
+      // GeoJSON [lng, lat] -> FlutterMap [lat, lng]
+      final polyline = rawCoords
+          .map(
+            (pt) => <double>[
+              ((pt as List<dynamic>)[1] as num).toDouble(),
+              (pt[0] as num).toDouble(),
+            ],
+          )
+          .toList();
+
+      final legs = (route['legs'] as List<dynamic>? ?? const []);
+      final legDistancesKm = legs
+          .map((l) => (((l as Map<String, dynamic>)['distance'] as num).toDouble()) / 1000.0)
+          .toList();
+      final legDurationsMin = legs
+          .map((l) => (((l as Map<String, dynamic>)['duration'] as num).toDouble()) / 60.0)
+          .toList();
+
+      return _OsrmRouteData(
+        distanceKm: distanceKm,
+        durationMin: durationMin,
+        polyline: polyline,
+        legDistancesKm: legDistancesKm,
+        legDurationsMin: legDurationsMin,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Durak listesini ve varsa engel sapma ara noktalarını OSRM için sıraya dizer.
+  List<_RouteWaypoint> _buildWaypointsWithDetours({
+    required GeoPointModel busLocation,
+    required List<StudentModel> orderedStudents,
+    required SchoolModel school,
+    required List<BlockedPointModel> blockedPoints,
+  }) {
+    final base = <_RouteWaypoint>[
+      _RouteWaypoint(lat: busLocation.lat, lng: busLocation.lng),
+      ...orderedStudents
+          .map((s) => _RouteWaypoint(lat: s.lat, lng: s.lng, studentId: s.id)),
+      _RouteWaypoint(lat: school.lat, lng: school.lng),
+    ];
+
+    if (blockedPoints.isEmpty || base.length < 2) return base;
+
+    final result = <_RouteWaypoint>[base.first];
+    var detourInserted = false;
+
+    for (var i = 0; i < base.length - 1; i++) {
+      final p1 = base[i];
+      final p2 = base[i + 1];
+      final midLat = (p1.lat + p2.lat) / 2.0;
+      final midLng = (p1.lng + p2.lng) / 2.0;
+
+      BlockedPointModel? nearby;
+      var bestDist = double.infinity;
+      for (final blk in blockedPoints) {
+        final d = _haversineKm(midLat, midLng, blk.lat, blk.lng);
+        if (d < 1.15 && d < bestDist) {
+          bestDist = d;
+          nearby = blk;
+        }
+      }
+
+      if (nearby != null) {
+        final dLat = p2.lat - p1.lat;
+        final dLng = p2.lng - p1.lng;
+        final len = math.sqrt(dLat * dLat + dLng * dLng);
+        final perpLat = len > 1e-6 ? -dLng / len : 1.0;
+        final perpLng = len > 1e-6 ? dLat / len : 0.0;
+        final toBlkLat = nearby.lat - midLat;
+        final toBlkLng = nearby.lng - midLng;
+        final sign = (toBlkLat * perpLat + toBlkLng * perpLng) >= 0 ? -1.0 : 1.0;
+        final offset = nearby.isHeavyTraffic ? 0.0045 : 0.0065;
+
+        result.add(
+          _RouteWaypoint(
+            lat: midLat + sign * perpLat * offset,
+            lng: midLng + sign * perpLng * offset,
+          ),
+        );
+        detourInserted = true;
+      }
+
+      result.add(p2);
+    }
+
+    if (!detourInserted && base.length >= 3) {
+      final blk = blockedPoints.last;
+      var closestSeg = 0;
+      var closestDist = double.infinity;
+      for (var i = 0; i < base.length - 1; i++) {
+        final midLat = (base[i].lat + base[i + 1].lat) / 2.0;
+        final midLng = (base[i].lng + base[i + 1].lng) / 2.0;
+        final d = _haversineKm(midLat, midLng, blk.lat, blk.lng);
+        if (d < closestDist) {
+          closestDist = d;
+          closestSeg = i;
+        }
+      }
+      final p1 = base[closestSeg];
+      final p2 = base[closestSeg + 1];
+      final midLat = (p1.lat + p2.lat) / 2.0;
+      final midLng = (p1.lng + p2.lng) / 2.0;
+      final dLat = p2.lat - p1.lat;
+      final dLng = p2.lng - p1.lng;
+      final len = math.sqrt(dLat * dLat + dLng * dLng);
+      final perpLat = len > 1e-6 ? -dLng / len : 1.0;
+      final perpLng = len > 1e-6 ? dLat / len : 0.0;
+      final sign =
+          ((blk.lat - midLat) * perpLat + (blk.lng - midLng) * perpLng) >= 0
+              ? -1.0
+              : 1.0;
+      result.insert(
+        closestSeg + 1,
+        _RouteWaypoint(
+          lat: midLat + sign * perpLat * 0.0055,
+          lng: midLng + sign * perpLng * 0.0055,
+        ),
+      );
+    }
+
+    return result;
+  }
+
+  /// Senaryo (Ne Olurdu) önizlemesi için haritada kıyaslanacak alternatif rota.
+  List<List<double>> buildScenarioAlternativePolyline({
+    required List<List<double>> baselinePolyline,
+    required bool mainRoadBlocked,
+  }) {
+    if (baselinePolyline.length < 2) return baselinePolyline;
+    if (mainRoadBlocked) {
+      return applyObstacleDetours(
+        baselinePolyline,
+        const [
+          BlockedPointModel(
+            lat: 37.0680,
+            lng: 37.3520,
+            reason: 'Ana cadde kapalı',
+          ),
+        ],
+      );
+    }
+    // Yoğun sabah trafiğinde kuzey çevre koridoruna hafif kaydırma
+    return List<List<double>>.generate(baselinePolyline.length, (i) {
+      if (i == 0 || i == baselinePolyline.length - 1) {
+        return baselinePolyline[i];
+      }
+      final factor = math.sin((i / (baselinePolyline.length - 1)) * math.pi);
+      return [
+        baselinePolyline[i][0] + 0.0045 * factor,
+        baselinePolyline[i][1] + 0.0018 * factor,
+      ];
+    });
+  }
+
   List<StudentModel> _orderNearestNeighbor(
     GeoPointModel start,
-    List<StudentModel> students,
-  ) {
+    List<StudentModel> students, {
+    List<BlockedPointModel> blockedPoints = const [],
+  }) {
+    double segmentCost(double lat1, double lng1, double lat2, double lng2) {
+      final base = _haversineKm(lat1, lng1, lat2, lng2);
+      if (blockedPoints.isEmpty) return base;
+      final midLat = (lat1 + lat2) / 2.0;
+      final midLng = (lng1 + lng2) / 2.0;
+      var penalty = 0.0;
+      for (final blk in blockedPoints) {
+        if (_haversineKm(midLat, midLng, blk.lat, blk.lng) < 0.65) {
+          penalty += blk.isHeavyTraffic ? 1.4 : 2.5;
+        }
+      }
+      return base + penalty;
+    }
+
     final remaining = List<StudentModel>.from(students);
     final ordered = <StudentModel>[];
     var curLat = start.lat;
@@ -609,8 +1128,8 @@ class KdsApiService {
 
     while (remaining.isNotEmpty) {
       remaining.sort(
-        (a, b) => _haversineKm(curLat, curLng, a.lat, a.lng)
-            .compareTo(_haversineKm(curLat, curLng, b.lat, b.lng)),
+        (a, b) => segmentCost(curLat, curLng, a.lat, a.lng)
+            .compareTo(segmentCost(curLat, curLng, b.lat, b.lng)),
       );
       final next = remaining.removeAt(0);
       ordered.add(next);
@@ -674,4 +1193,32 @@ class KdsApiService {
       ),
     ];
   }
+}
+
+class _RouteWaypoint {
+  const _RouteWaypoint({
+    required this.lat,
+    required this.lng,
+    this.studentId,
+  });
+
+  final double lat;
+  final double lng;
+  final int? studentId;
+}
+
+class _OsrmRouteData {
+  const _OsrmRouteData({
+    required this.distanceKm,
+    required this.durationMin,
+    required this.polyline,
+    required this.legDistancesKm,
+    required this.legDurationsMin,
+  });
+
+  final double distanceKm;
+  final double durationMin;
+  final List<List<double>> polyline;
+  final List<double> legDistancesKm;
+  final List<double> legDurationsMin;
 }

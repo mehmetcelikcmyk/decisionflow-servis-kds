@@ -16,6 +16,7 @@ class AppTheme {
   static const Color savingsGreen = Color(0xFF1B8A5A); // Süre & yakıt tasarrufu
   static const Color warningAmber = Color(0xFFE65100); // Yoğunluk / gecikme
   static const Color oldRouteGrey = Color(0xFF94A3B8); // Eski rota kesikli gri
+  static const Color passedRouteFaded = Color(0xFF9DB4CE); // Geçilen yol (Google Maps soluk mavi-gri)
   static const Color scaffoldBg = Color(0xFFF4F6FA);
   static const Color cardBorder = Color(0xFFE2E8F0);
   static const Color textPrimary = Color(0xFF0F172A);

@@ -57,8 +57,15 @@ class KdsController extends ChangeNotifier {
   List<StudentModel> students = const [];
   List<HospitalModel> hospitals = const [];
 
-  // Rota ve Yoklama
+  // Rota, Sefer Durumu, Engeller ve Yoklama
   OptimizeRouteResult? activeRoute;
+  OptimizeRouteResult? previousRoute;
+  List<List<double>> completedTrailPolyline = const [];
+  List<BlockedPointModel> blockedPoints = const [];
+  bool isTripStarted = false;
+  DateTime? tripStartedAt;
+  GeoPointModel _initialBusLocation =
+      const GeoPointModel(lat: 37.0812, lng: 37.3185);
   bool hasPendingAttendanceChanges = false;
   String attendanceSearchQuery = '';
 
@@ -78,6 +85,7 @@ class KdsController extends ChangeNotifier {
   WhatIfResponse? mapScenarioOverlay;
   String? mapScenarioTitle;
   bool mapScenarioRoadBlocked = false;
+  List<List<double>>? scenarioAlternativePolyline;
   List<HospitalRankingItem> whatIfTopsisPreview = const [];
 
   // Bildirim Geçmişi
@@ -88,6 +96,10 @@ class KdsController extends ChangeNotifier {
   bool get isLoggedIn => currentRole != null;
   bool get isEmergencyModeActive => activeEmergencyHospital != null;
   bool get isSelectedDateToday => isSameDay(selectedDate, DateTime.now());
+  bool get hasPassedRoute =>
+      completedTrailPolyline.length >= 2 ||
+      ((busLocation.lat - _initialBusLocation.lat).abs() > 1e-5 ||
+          (busLocation.lng - _initialBusLocation.lng).abs() > 1e-5);
 
   static DateTime _stripTime(DateTime d) => DateTime(d.year, d.month, d.day);
 
@@ -165,6 +177,145 @@ class KdsController extends ChangeNotifier {
 
   int get absentCount => students.length - attendingCount;
 
+  Set<int> get skippedStudentIdSet => students
+      .where((s) => !getStudentDayStatus(s.id, selectedDate).attending)
+      .map((s) => s.id)
+      .toSet();
+
+  Set<int> get boardedStudentIdSet => students
+      .where((s) => getStudentDayStatus(s.id, selectedDate).boarded)
+      .map((s) => s.id)
+      .toSet();
+
+  /// Rota sırasına göre henüz alınmamış (bekleyen) aktif öğrenciler.
+  List<StudentModel> get pendingStudentsInOrder {
+    final orderedIds = activeRoute?.orderedStopIds ??
+        students.map((s) => s.id).toList();
+    final result = <StudentModel>[];
+    for (final id in orderedIds) {
+      final status = getStudentDayStatus(id, selectedDate);
+      if (status.attending && !status.boarded) {
+        final idx = students.indexWhere((s) => s.id == id);
+        if (idx != -1) result.add(students[idx]);
+      }
+    }
+    return result;
+  }
+
+  /// Sıradaki alınacak (geliyor ve henüz binmemiş) öğrenci durağı.
+  StudentModel? get nextPendingStudent {
+    final pending = pendingStudentsInOrder;
+    return pending.isEmpty ? null : pending.first;
+  }
+
+  /// Sıradaki durağın rota üzerindeki 1 tabanlı sırası.
+  int? get nextPendingStopOrder {
+    final next = nextPendingStudent;
+    final route = activeRoute;
+    if (next == null || route == null) return null;
+    final idx = route.orderedStopIds.indexOf(next.id);
+    return idx >= 0 ? idx + 1 : null;
+  }
+
+  /// Henüz servise binmemiş aktif öğrenci durak sayısı.
+  int get remainingStopCount => pendingStudentsInOrder.length;
+
+  /// Belirli bir öğrenciye servisin kaç durak sonra geleceğini döndürür.
+  /// (1 = sıradaki durak, 2 = 2 durak sonra, 0 = gelmeyecek veya bindi).
+  int getStopsAwayForStudent(int studentId) {
+    final status = getStudentDayStatus(studentId, selectedDate);
+    if (!status.attending || status.boarded) return 0;
+    final idx = pendingStudentsInOrder.indexWhere((s) => s.id == studentId);
+    return idx >= 0 ? idx + 1 : 0;
+  }
+
+  /// Belirli bir öğrenci için gerçek yol/OSRM bacaklarına dayalı tahmini geliş süresi (dk).
+  double getEtaMinutesForStudent(int studentId) {
+    final route = activeRoute;
+    if (route == null) return 0;
+    final status = getStudentDayStatus(studentId, selectedDate);
+    if (!status.attending || status.boarded) return 0;
+
+    final stopsAway = getStopsAwayForStudent(studentId);
+    if (stopsAway <= 0) return 0;
+
+    final rawEta = route.stopEtaMinutes[studentId];
+    if (rawEta != null) {
+      // Önceki binen öğrencilerin geride bırakılan süresini düş
+      var elapsedMin = 0.0;
+      for (final id in route.orderedStopIds) {
+        if (id == studentId) break;
+        if (getStudentDayStatus(id, selectedDate).boarded) {
+          final boardedEta = route.stopEtaMinutes[id];
+          if (boardedEta != null && boardedEta > elapsedMin) {
+            elapsedMin = boardedEta;
+          }
+        }
+      }
+      final remaining = rawEta - elapsedMin;
+      return ((remaining.clamp(1.0, route.totalDurationMin)) * 10).round() /
+          10.0;
+    }
+
+    // Yedek hesaplama (backend stop_eta_minutes dönmediyse)
+    final totalPending = pendingStudentsInOrder.length;
+    if (totalPending <= 0) return 0;
+    final estimated = (estimatedSchoolArrivalMin * stopsAway) / (totalPending + 1);
+    return ((estimated.clamp(1.0, route.totalDurationMin)) * 10).round() / 10.0;
+  }
+
+  /// Belirli bir öğrenci için tahmini varış saatini `SS:DD` formatında döndürür.
+  String getArrivalClockForStudent(int studentId) {
+    final eta = getEtaMinutesForStudent(studentId);
+    final arrival = DateTime.now().add(Duration(seconds: (eta * 60).round()));
+    final hh = arrival.hour.toString().padLeft(2, '0');
+    final mm = arrival.minute.toString().padLeft(2, '0');
+    return '$hh:$mm';
+  }
+
+  /// Kalan tahmini mesafe (gerçek yol uzunluğuna göre, binen duraklar düşülür).
+  double get remainingDistanceKm {
+    final route = activeRoute;
+    if (route == null) return 0;
+    if (route.stopDistanceKm.isNotEmpty) {
+      var coveredKm = 0.0;
+      for (final id in route.orderedStopIds) {
+        if (getStudentDayStatus(id, selectedDate).boarded) {
+          final d = route.stopDistanceKm[id];
+          if (d != null && d > coveredKm) coveredKm = d;
+        }
+      }
+      final rem = (route.totalDistanceKm - coveredKm).clamp(0.4, route.totalDistanceKm);
+      return (rem * 10).round() / 10.0;
+    }
+    final total = attendingCount;
+    if (total <= 0) return route.totalDistanceKm;
+    final ratio = (remainingStopCount + 1) / (total + 1);
+    return ((route.totalDistanceKm * ratio) * 10).round() / 10.0;
+  }
+
+  /// Okula tahmini kalan varış süresi (gerçek yol süresine göre).
+  double get estimatedSchoolArrivalMin {
+    final route = activeRoute;
+    if (route == null) return 0;
+    if (route.stopEtaMinutes.isNotEmpty) {
+      var elapsedMin = 0.0;
+      for (final id in route.orderedStopIds) {
+        if (getStudentDayStatus(id, selectedDate).boarded) {
+          final e = route.stopEtaMinutes[id];
+          if (e != null && e > elapsedMin) elapsedMin = e;
+        }
+      }
+      final rem =
+          (route.totalDurationMin - elapsedMin).clamp(1.0, route.totalDurationMin);
+      return (rem * 10).round() / 10.0;
+    }
+    final total = attendingCount;
+    if (total <= 0) return route.totalDurationMin;
+    final ratio = (remainingStopCount + 1) / (total + 1);
+    return ((route.totalDurationMin * ratio) * 10).round() / 10.0;
+  }
+
   StudentModel? get selectedEmergencyStudent {
     if (selectedEmergencyStudentId == null) return null;
     final idx = students.indexWhere((s) => s.id == selectedEmergencyStudentId);
@@ -177,14 +328,22 @@ class KdsController extends ChangeNotifier {
     return idx == -1 ? null : students[idx];
   }
 
+  int get stopsAwayForLoggedInStudent {
+    final student = loggedInStudent;
+    if (student == null) return 0;
+    return getStopsAwayForStudent(student.id);
+  }
+
   double get estimatedPickupMinutesForLoggedInStudent {
     final student = loggedInStudent;
-    final route = activeRoute;
-    if (student == null || route == null) return 0;
-    if (!getStudentDayStatus(student.id, selectedDate).attending) return 0;
-    final orderIndex = route.orderedStopIds.indexOf(student.id);
-    if (orderIndex == -1) return 6.0;
-    return 3.0 + (orderIndex * 2.2);
+    if (student == null) return 0;
+    return getEtaMinutesForStudent(student.id);
+  }
+
+  String get estimatedPickupClockForLoggedInStudent {
+    final student = loggedInStudent;
+    if (student == null) return '--:--';
+    return getArrivalClockForStudent(student.id);
   }
 
   List<StudentModel> get filteredStudents {
@@ -207,9 +366,12 @@ class KdsController extends ChangeNotifier {
   }
 
   List<NotificationItemModel> get parentNotifications {
-    return notifications
-        .where((n) => n.target == 'veli' || n.target == 'hepsi')
-        .toList();
+    return notifications.where((n) {
+      final isParentTarget = n.target == 'veli' || n.target == 'hepsi';
+      if (!isParentTarget) return false;
+      if (n.studentId == null) return true;
+      return n.studentId == loggedInStudentId;
+    }).toList();
   }
 
   Future<void> initialize() async {
@@ -221,6 +383,7 @@ class KdsController extends ChangeNotifier {
       final bundle = await _api.loadInitialData();
       school = bundle.school;
       busLocation = bundle.busLocation;
+      _initialBusLocation = bundle.busLocation;
       students = bundle.students;
       hospitals = bundle.hospitals;
       activeRoute = bundle.initialRoute;
@@ -486,6 +649,8 @@ class KdsController extends ChangeNotifier {
   }
 
   /// Şoför seçili tarihte öğrenciyi "Bindi ✓" olarak işaretler.
+  /// Sefer aktifse araç konumu durağa ilerler ve sıradaki öğrenciye güncel
+  /// kaç durak kaldığı / tahmini geliş zamanı bildirimi gider.
   Future<void> toggleStudentBoarded(int studentId) async {
     final idx = students.indexWhere((s) => s.id == studentId);
     if (idx == -1) return;
@@ -507,16 +672,140 @@ class KdsController extends ChangeNotifier {
     );
 
     _syncStudentsWithSelectedDate();
+
+    final st = students[idx];
+    // Araç konumunu rota sırasındaki en son binen öğrencinin durağına taşı
+    // Böylece geçilen yollar Google Maps gibi otomatik solar
+    _syncBusLocationToBoardedProgress();
     notifyListeners();
 
     if (nextBoarded) {
-      final st = students[idx];
       await _recordNotification(
         target: 'veli',
         category: 'rota_degisimi',
+        studentId: st.id,
         message:
             '${st.name} saat $timeStr itibarıyla servise bindi (${st.stopName}).',
       );
+
+      // Sefer aktifse sıradaki bekleyen öğrenciye güncel durak & ETA bildirimi at
+      if (isTripStarted) {
+        final next = nextPendingStudent;
+        if (next != null) {
+          final eta = getEtaMinutesForStudent(next.id);
+          final clock = getArrivalClockForStudent(next.id);
+          await _recordNotification(
+            target: 'veli',
+            category: 'sefer_bildirimi',
+            studentId: next.id,
+            message:
+                'Sıradaki durak sizin durağınız (${next.stopName})! '
+                '${next.name} için 1 durak kaldı, tahmini geliş ~${eta.toStringAsFixed(0)} dk ($clock).',
+          );
+        }
+      }
+    }
+  }
+
+  /// Şoför "Sefere Başla" dediğinde gerçek yol rotasını doğrular ve tüm
+  /// bekleyen öğrencilere kaç durak sonra gelineceğini + tahmini geliş zamanını bildirir.
+  Future<int> startTrip() async {
+    if (activeRoute == null) {
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    }
+
+    isTripStarted = true;
+    tripStartedAt = DateTime.now();
+    notifyListeners();
+
+    final pending = pendingStudentsInOrder;
+    for (var i = 0; i < pending.length; i++) {
+      final st = pending[i];
+      final stopsAway = i + 1;
+      final eta = getEtaMinutesForStudent(st.id);
+      final clock = getArrivalClockForStudent(st.id);
+      final stopText = stopsAway == 1
+          ? 'Sıradaki durak (1 durak sonra)'
+          : '$stopsAway durak sonra durağınızda';
+
+      await _recordNotification(
+        target: 'veli',
+        category: 'sefer_bildirimi',
+        studentId: st.id,
+        message:
+            'Sefer başladı! ${st.name} (${st.stopName}) — $stopText, '
+            'tahmini geliş ~${eta.toStringAsFixed(0)} dk ($clock).',
+      );
+    }
+
+    await _recordNotification(
+      target: 'okul_yonetimi',
+      category: 'sefer_bildirimi',
+      message:
+          'Sefer başlatıldı (${driverProfile.plate}). ${pending.length} öğrenciye '
+          'kaç durak sonra gelineceği ve tahmini varış zamanı bildirildi '
+          '(Okula tahmini varış: ${estimatedSchoolArrivalMin.toStringAsFixed(1)} dk).',
+    );
+
+    return pending.length;
+  }
+
+  /// Aktif seferi sonlandırır ve aracı başlangıç konumuna sıfırlar.
+  Future<void> stopTrip() async {
+    if (!isTripStarted) return;
+    isTripStarted = false;
+    tripStartedAt = null;
+    completedTrailPolyline = const [];
+    busLocation = _initialBusLocation;
+    notifyListeners();
+
+    await _recordNotification(
+      target: 'hepsi',
+      category: 'sefer_bildirimi',
+      message: 'Servis seferi tamamlandı (${driverProfile.plate}).',
+    );
+  }
+
+  /// Servis aracının konumunu rota sırasındaki son binen öğrenciye göre günceller.
+  void _syncBusLocationToBoardedProgress() {
+    final orderedIds = activeRoute?.orderedStopIds ??
+        students.map((s) => s.id).toList();
+    StudentModel? lastBoarded;
+    for (final id in orderedIds) {
+      if (getStudentDayStatus(id, selectedDate).boarded) {
+        final idx = students.indexWhere((s) => s.id == id);
+        if (idx != -1) lastBoarded = students[idx];
+      }
+    }
+    if (lastBoarded != null) {
+      busLocation = GeoPointModel(lat: lastBoarded.lat, lng: lastBoarded.lng);
+    } else {
+      busLocation = _initialBusLocation;
+      completedTrailPolyline = const [];
+    }
+  }
+
+  /// Aktif rotanın aracın bulunduğu noktaya kadar olan kısmını geçilen yol izine ekler.
+  void _snapshotPassedTrailBeforeReroute() {
+    final poly = activeRoute?.polyline;
+    if (poly == null || poly.length < 2 || !hasPassedRoute) return;
+    var bestIdx = 0;
+    var bestDist = double.infinity;
+    for (var i = 0; i < poly.length; i++) {
+      final dLat = poly[i][0] - busLocation.lat;
+      final dLng = poly[i][1] - busLocation.lng;
+      final dSq = dLat * dLat + dLng * dLng;
+      if (dSq < bestDist) {
+        bestDist = dSq;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= 1) {
+      final passedPart = poly.sublist(0, bestIdx + 1);
+      completedTrailPolyline = [
+        ...completedTrailPolyline,
+        ...passedPart,
+      ];
     }
   }
 
@@ -578,12 +867,17 @@ class KdsController extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final oldRoute = activeRoute;
       final result = await _api.optimizeRoute(
         busLocation: busLocation,
         school: school,
         allStudents: students,
         attendingStudentIds: attendingIds,
+        blockedPoints: blockedPoints,
       );
+      if (oldRoute != null) {
+        previousRoute = oldRoute;
+      }
       activeRoute = result;
       hasPendingAttendanceChanges = false;
 
@@ -616,6 +910,204 @@ class KdsController extends ChangeNotifier {
       isUpdatingRoute = false;
       notifyListeners();
     }
+  }
+
+  /// Haritada bir yola veya durak yakınına dokunarak yol kapalı / yoğun trafik
+  /// engeli ekler, eski rotayı kesikli gri olarak saklar ve yeni karar destek
+  /// rotasını hesaplatır.
+  Future<OptimizeRouteResult?> addBlockedPoint({
+    required double lat,
+    required double lng,
+    required String reason,
+    String type = 'road_closed',
+  }) async {
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
+    if (attendingIds.isEmpty) return null;
+
+    final nextBlocked = List<BlockedPointModel>.from(blockedPoints)
+      ..add(
+        BlockedPointModel(
+          lat: lat,
+          lng: lng,
+          reason: reason,
+          type: type,
+        ),
+      );
+
+    isUpdatingRoute = true;
+    errorMessage = null;
+    notifyListeners();
+
+    try {
+      // İlk engel eklenirken eski temiz rotayı sakla ki kesikli gri ile kıyaslanabilsin
+      if (blockedPoints.isEmpty && activeRoute != null) {
+        previousRoute = activeRoute;
+      } else if (activeRoute != null && previousRoute == null) {
+        previousRoute = activeRoute;
+      }
+      _snapshotPassedTrailBeforeReroute();
+
+      blockedPoints = nextBlocked;
+      mapScenarioOverlay = null;
+      mapScenarioTitle = null;
+      scenarioAlternativePolyline = null;
+
+      final result = await _api.optimizeRoute(
+        busLocation: busLocation,
+        school: school,
+        allStudents: students,
+        attendingStudentIds: attendingIds,
+        blockedPoints: blockedPoints,
+      );
+      activeRoute = result;
+
+      final label = type == 'heavy_traffic' ? 'Yoğun trafik' : 'Yol kapalı';
+      await _recordNotification(
+        target: 'hepsi',
+        category: 'rota_degisimi',
+        message:
+            '$label engeli eklendi ($reason). Gerçek yol ağı üzerinden yeni rota hesaplandı '
+            '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
+            '${result.totalDurationMin.toStringAsFixed(1)} dk).',
+      );
+
+      // Sefer aktifse sıradaki öğrencilere güncellenen durak ve geliş zamanını bildir
+      if (isTripStarted) {
+        await _broadcastRouteEtaUpdate(
+          reasonText: '$label nedeniyle güzergah güncellendi',
+        );
+      }
+      return result;
+    } finally {
+      isUpdatingRoute = false;
+      notifyListeners();
+    }
+  }
+
+  /// Haritadaki tek bir engeli kaldırır ve rotayı yeniden hesaplar.
+  Future<OptimizeRouteResult?> removeBlockedPoint(int index) async {
+    if (index < 0 || index >= blockedPoints.length) return null;
+    final removed = blockedPoints[index];
+    final nextBlocked = List<BlockedPointModel>.from(blockedPoints)
+      ..removeAt(index);
+
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
+    if (attendingIds.isEmpty) return null;
+
+    isUpdatingRoute = true;
+    notifyListeners();
+
+    try {
+      if (activeRoute != null) {
+        previousRoute = activeRoute;
+      }
+      blockedPoints = nextBlocked;
+
+      final result = await _api.optimizeRoute(
+        busLocation: busLocation,
+        school: school,
+        allStudents: students,
+        attendingStudentIds: attendingIds,
+        blockedPoints: blockedPoints,
+      );
+      activeRoute = result;
+      if (blockedPoints.isEmpty) {
+        previousRoute = null;
+      }
+
+      await _recordNotification(
+        target: 'okul_yonetimi',
+        category: 'rota_degisimi',
+        message:
+            'Engel kaldırıldı (${removed.reason}). Rota güncellendi '
+            '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
+            '${result.totalDurationMin.toStringAsFixed(1)} dk).',
+      );
+      return result;
+    } finally {
+      isUpdatingRoute = false;
+      notifyListeners();
+    }
+  }
+
+  /// Haritadaki tüm yol engellerini temizler ve normal rotaya döner.
+  Future<OptimizeRouteResult?> clearBlockedPoints() async {
+    if (blockedPoints.isEmpty) return activeRoute;
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
+    if (attendingIds.isEmpty) return null;
+
+    isUpdatingRoute = true;
+    notifyListeners();
+
+    try {
+      blockedPoints = const [];
+      previousRoute = null;
+      final result = await _api.optimizeRoute(
+        busLocation: busLocation,
+        school: school,
+        allStudents: students,
+        attendingStudentIds: attendingIds,
+        blockedPoints: const [],
+      );
+      activeRoute = result;
+
+      await _recordNotification(
+        target: 'okul_yonetimi',
+        category: 'rota_degisimi',
+        message:
+            'Tüm yol engelleri temizlendi, normal güzergaha dönüldü '
+            '(${result.totalDistanceKm.toStringAsFixed(1)} km, '
+            '${result.totalDurationMin.toStringAsFixed(1)} dk).',
+      );
+      return result;
+    } finally {
+      isUpdatingRoute = false;
+      notifyListeners();
+    }
+  }
+
+  /// Haritadaki bir hastane pininden tek dokunuşla acil yönlendirme başlatır.
+  Future<void> startDirectEmergencyToHospital(HospitalModel hospital) async {
+    final caseType = selectedEmergencyType ?? EmergencyType.bayilma;
+    selectedEmergencyType ??= caseType;
+    final rankings = _api.computeLocalTopsis(
+      busLocation: busLocation,
+      hospitals: hospitals,
+      emergencyType: caseType,
+      weights: caseType.defaultWeights,
+    );
+    final matchIdx = rankings.indexWhere((r) => r.hospitalId == hospital.id);
+    final baseSelected = matchIdx != -1
+        ? rankings[matchIdx]
+        : HospitalRankingItem(
+            hospitalId: hospital.id,
+            name: hospital.name,
+            topsisScore: 0.80,
+            distanceKm: 3.5,
+            etaMin: 7.0,
+            occupancyPercent: hospital.occupancyPercent,
+            pediatricErScore: hospital.pediatricErScore,
+            reason: 'Harita üzerinden şoför tarafından doğrudan seçildi.',
+            polyline: [
+              [busLocation.lat, busLocation.lng],
+              [hospital.lat, hospital.lng],
+            ],
+          );
+    final enriched = await _api.enrichHospitalRankingWithOsrm(
+      busLocation: busLocation,
+      hospital: hospital,
+      ranking: baseSelected,
+    );
+    await startEmergencyNavigation(enriched);
   }
 
   Future<void> selectEmergencyCase(EmergencyType type) async {
@@ -718,14 +1210,41 @@ class KdsController extends ChangeNotifier {
     mapScenarioOverlay = whatIfResponse;
     mapScenarioTitle = activeScenarioTitle;
     mapScenarioRoadBlocked = whatIfMainRoadBlocked;
+    final basePoly = activeRoute?.polyline ?? const <List<double>>[];
+    scenarioAlternativePolyline = _api.buildScenarioAlternativePolyline(
+      baselinePolyline: basePoly,
+      mainRoadBlocked: whatIfMainRoadBlocked,
+    );
     currentTabIndex = 0;
     notifyListeners();
+
+    // Gerçek sokaklar üzerinden alternatif senaryo çizgisini arka planda çek
+    final orderedStudents = <StudentModel>[];
+    for (final id in activeRoute?.orderedStopIds ?? const <int>[]) {
+      final idx = students.indexWhere((s) => s.id == id);
+      if (idx != -1) orderedStudents.add(students[idx]);
+    }
+    _api
+        .fetchScenarioAlternativePolyline(
+          busLocation: busLocation,
+          school: school,
+          orderedStudents: orderedStudents,
+          mainRoadBlocked: whatIfMainRoadBlocked,
+          fallbackBaselinePolyline: basePoly,
+        )
+        .then((realPoly) {
+      if (mapScenarioOverlay != null && realPoly.length >= 2) {
+        scenarioAlternativePolyline = realPoly;
+        notifyListeners();
+      }
+    });
   }
 
   void clearMapScenarioOverlay() {
     mapScenarioOverlay = null;
     mapScenarioTitle = null;
     mapScenarioRoadBlocked = false;
+    scenarioAlternativePolyline = null;
     notifyListeners();
   }
 
@@ -751,10 +1270,29 @@ class KdsController extends ChangeNotifier {
         .toList();
   }
 
+  Future<void> _broadcastRouteEtaUpdate({required String reasonText}) async {
+    final pending = pendingStudentsInOrder;
+    for (var i = 0; i < pending.length; i++) {
+      final st = pending[i];
+      final stopsAway = i + 1;
+      final eta = getEtaMinutesForStudent(st.id);
+      final clock = getArrivalClockForStudent(st.id);
+      await _recordNotification(
+        target: 'veli',
+        category: 'sefer_bildirimi',
+        studentId: st.id,
+        message:
+            '$reasonText. ${st.name} (${st.stopName}) için $stopsAway durak kaldı, '
+            'yeni tahmini geliş ~${eta.toStringAsFixed(0)} dk ($clock).',
+      );
+    }
+  }
+
   Future<void> _recordNotification({
     required String target,
     required String category,
     required String message,
+    int? studentId,
   }) async {
     final remote = await _api.postNotification(
       target: target,
@@ -765,14 +1303,23 @@ class KdsController extends ChangeNotifier {
     final hh = now.hour.toString().padLeft(2, '0');
     final mm = now.minute.toString().padLeft(2, '0');
 
-    final item = remote ??
-        NotificationItemModel(
-          id: ++_localNotificationId,
-          timestamp: '$hh:$mm',
-          target: target,
-          category: category,
-          message: message,
-        );
+    final item = remote != null
+        ? NotificationItemModel(
+            id: remote.id,
+            timestamp: remote.timestamp,
+            target: remote.target,
+            category: remote.category,
+            message: remote.message,
+            studentId: studentId,
+          )
+        : NotificationItemModel(
+            id: ++_localNotificationId,
+            timestamp: '$hh:$mm',
+            target: target,
+            category: category,
+            message: message,
+            studentId: studentId,
+          );
 
     notifications = [item, ...notifications];
     notifyListeners();

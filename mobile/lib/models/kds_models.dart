@@ -251,11 +251,18 @@ class BlockedPointModel {
     required this.lat,
     required this.lng,
     required this.reason,
+    this.type = 'road_closed',
   });
 
   final double lat;
   final double lng;
   final String reason;
+  final String type; // 'road_closed' veya 'heavy_traffic'
+
+  bool get isHeavyTraffic =>
+      type == 'heavy_traffic' ||
+      reason.toLowerCase().contains('trafik') ||
+      reason.toLowerCase().contains('yoğun');
 
   Map<String, dynamic> toJson() => {
         'lat': lat,
@@ -275,6 +282,8 @@ class OptimizeRouteResult {
     required this.provider,
     required this.polyline,
     required this.summaryText,
+    this.stopEtaMinutes = const {},
+    this.stopDistanceKm = const {},
   });
 
   final List<int> orderedStopIds;
@@ -287,7 +296,15 @@ class OptimizeRouteResult {
   final List<List<double>> polyline;
   final String summaryText;
 
+  /// Her öğrenci durağı için gerçek yol bazlı tahmini geliş süresi (dk).
+  final Map<int, double> stopEtaMinutes;
+
+  /// Her öğrenci durağı için servisten o durağa gerçek yol mesafesi (km).
+  final Map<int, double> stopDistanceKm;
+
   factory OptimizeRouteResult.fromJson(Map<String, dynamic> json) {
+    final rawEtas = json['stop_eta_minutes'] as Map<String, dynamic>?;
+    final rawDists = json['stop_distance_km'] as Map<String, dynamic>?;
     return OptimizeRouteResult(
       orderedStopIds: (json['ordered_stop_ids'] as List<dynamic>)
           .map((e) => (e as num).toInt())
@@ -308,6 +325,18 @@ class OptimizeRouteResult {
           )
           .toList(),
       summaryText: (json['summary_text'] as String?) ?? '',
+      stopEtaMinutes: rawEtas == null
+          ? const {}
+          : {
+              for (final e in rawEtas.entries)
+                int.parse(e.key): (e.value as num).toDouble(),
+            },
+      stopDistanceKm: rawDists == null
+          ? const {}
+          : {
+              for (final e in rawDists.entries)
+                int.parse(e.key): (e.value as num).toDouble(),
+            },
     );
   }
 }
@@ -543,13 +572,17 @@ class NotificationItemModel {
     required this.target,
     required this.category,
     required this.message,
+    this.studentId,
   });
 
   final int id;
   final String timestamp;
   final String target; // 'veli', 'okul_yonetimi', 'hepsi'
-  final String category; // 'acil_durum', 'rota_degisimi', 'durak_atlama'
+  final String category; // 'acil_durum', 'rota_degisimi', 'durak_atlama', 'sefer_bildirimi'
   final String message;
+
+  /// Belirli bir öğrenciye özel gönderilen bildirimlerde öğrenci kimliği.
+  final int? studentId;
 
   String get targetLabel {
     switch (target) {
@@ -568,6 +601,8 @@ class NotificationItemModel {
         return 'Acil Durum';
       case 'durak_atlama':
         return 'Durak Atlama';
+      case 'sefer_bildirimi':
+        return 'Sefer Bildirimi';
       default:
         return 'Rota Değişimi';
     }
@@ -580,6 +615,7 @@ class NotificationItemModel {
       target: (json['target'] as String?) ?? 'hepsi',
       category: (json['category'] as String?) ?? 'rota_degisimi',
       message: (json['message'] as String?) ?? '',
+      studentId: (json['student_id'] as num?)?.toInt(),
     );
   }
 }

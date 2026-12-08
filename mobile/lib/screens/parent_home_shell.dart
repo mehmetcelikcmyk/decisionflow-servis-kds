@@ -139,6 +139,8 @@ class _ParentTrackingTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final eta = controller.estimatedPickupMinutesForLoggedInStudent;
+    final stopsAway = controller.stopsAwayForLoggedInStudent;
+    final etaClock = controller.estimatedPickupClockForLoggedInStudent;
     final emergencyHospital = controller.activeEmergencyHospital;
     final dayStatus =
         controller.getStudentDayStatus(student.id, controller.selectedDate);
@@ -154,8 +156,13 @@ class _ParentTrackingTab extends StatelessWidget {
       statusText = 'Öğrenciniz servise bindi (${dayStatus.boardedTime ?? ''})';
       statusColor = AppTheme.savingsGreen;
     } else if (controller.isSelectedDateToday) {
-      statusText = 'Durağınıza tahmini ${eta.toStringAsFixed(0)} dk kaldı';
-      statusColor = AppTheme.primaryBlue;
+      final stopLabel =
+          stopsAway <= 1 ? 'Sıradaki durak!' : '$stopsAway durak sonra';
+      statusText = controller.isTripStarted
+          ? '$stopLabel • Tahmini ~${eta.toStringAsFixed(0)} dk ($etaClock)'
+          : 'Planlanan: $stopLabel • ~${eta.toStringAsFixed(0)} dk ($etaClock)';
+      statusColor =
+          controller.isTripStarted ? AppTheme.savingsGreen : AppTheme.primaryBlue;
     } else {
       statusText = '$selectedDateText • Servisi kullanacak';
       statusColor = AppTheme.savingsGreen;
@@ -252,23 +259,27 @@ class _ParentTrackingTab extends StatelessWidget {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: AppTheme.savingsGreen,
-                                  shape: BoxShape.circle,
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    color: controller.isTripStarted
+                                        ? AppTheme.savingsGreen
+                                        : AppTheme.warningAmber,
+                                    shape: BoxShape.circle,
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Servis Canlı • ${controller.driverProfile.plate}',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.textPrimary,
+                                const SizedBox(width: 6),
+                                Text(
+                                  controller.isTripStarted
+                                      ? 'Sefer Başladı • ${controller.driverProfile.plate}'
+                                      : 'Sefer Bekleniyor • ${controller.driverProfile.plate}',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textPrimary,
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
@@ -324,11 +335,106 @@ class _ParentTrackingTab extends StatelessWidget {
                   ),
                 ),
 
+                // Kaç durak sonra + Tahmini geliş zamanı özet kutuları
+                if (dayStatus.attending &&
+                    !dayStatus.boarded &&
+                    controller.isSelectedDateToday)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
+                    child: Row(
+                      key: const Key('parent_live_eta_boxes'),
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  AppTheme.primaryBlue.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppTheme.primaryBlue
+                                    .withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Kaç Durak Sonra',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  stopsAway <= 1
+                                      ? 'Sıradaki Durak!'
+                                      : '$stopsAway Durak Sonra',
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppTheme.primaryBlue,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppTheme.savingsGreen
+                                  .withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: AppTheme.savingsGreen
+                                    .withValues(alpha: 0.25),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Tahmini Geliş',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.textSecondary,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '~${eta.toStringAsFixed(0)} dk ($etaClock)',
+                                  style: const TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w900,
+                                    color: AppTheme.savingsGreen,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
                 // 3 adımlı çok sade yolculuk çubuğu (sadece bugün aktifse)
                 if (dayStatus.attending && controller.isSelectedDateToday)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                     child: _JourneyProgressStrip(
+                      tripStarted: controller.isTripStarted,
                       boarded: dayStatus.boarded,
                       boardedTime: dayStatus.boardedTime,
                     ),
@@ -529,10 +635,12 @@ class _ParentTrackingTab extends StatelessWidget {
 
 class _JourneyProgressStrip extends StatelessWidget {
   const _JourneyProgressStrip({
+    required this.tripStarted,
     required this.boarded,
     required this.boardedTime,
   });
 
+  final bool tripStarted;
   final bool boarded;
   final String? boardedTime;
 
@@ -540,9 +648,9 @@ class _JourneyProgressStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        const _JourneyStep(
-          label: 'Yola Çıktı',
-          done: true,
+        _JourneyStep(
+          label: tripStarted ? 'Yola Çıktı' : 'Hazırlanıyor',
+          done: tripStarted,
         ),
         Expanded(
           child: Container(

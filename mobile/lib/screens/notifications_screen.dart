@@ -51,6 +51,13 @@ class NotificationsScreen extends StatelessWidget {
                   onTap: () =>
                       controller.setNotificationFilter('rota_degisimi'),
                 ),
+                const SizedBox(width: 8),
+                _FilterChipItem(
+                  label: 'Sefer Bildirimi',
+                  selected: controller.notificationFilter == 'sefer_bildirimi',
+                  onTap: () =>
+                      controller.setNotificationFilter('sefer_bildirimi'),
+                ),
               ],
             ),
           ),
