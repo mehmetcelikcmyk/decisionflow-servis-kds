@@ -149,7 +149,10 @@ class _ParentTrackingTab extends StatelessWidget {
 
     final String statusText;
     final Color statusColor;
-    if (!dayStatus.attending) {
+    if (controller.isTripCancelled && controller.isSelectedDateToday) {
+      statusText = 'Bugün Sefer İptal Edildi (Gelecek öğrenci yok)';
+      statusColor = AppTheme.emergencyRed;
+    } else if (!dayStatus.attending) {
       statusText = '$selectedDateText • Durak atlandı (${dayStatus.absenceScope})';
       statusColor = AppTheme.warningAmber;
     } else if (dayStatus.boarded && controller.isSelectedDateToday) {

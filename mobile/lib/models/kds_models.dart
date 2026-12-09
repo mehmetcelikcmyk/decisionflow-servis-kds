@@ -39,6 +39,68 @@ class SchoolModel {
   }
 }
 
+/// Gaziantep içi OpenStreetMap doğrulamalı gerçek okul hedefleri.
+const List<SchoolModel> gaziantepRealSchools = [
+  SchoolModel(
+    name: 'Gaziantep Anadolu Lisesi',
+    address: 'Güvenevler Mah., Hoca Ahmet Yesevi Cad., Şehitkamil, Gaziantep',
+    lat: 37.088579,
+    lng: 37.347790,
+  ),
+  SchoolModel(
+    name: 'Gaziantep TOBB Fen Lisesi',
+    address: 'İbn-i Sina Mah., Özdemir Cad., Şahinbey, Gaziantep',
+    lat: 37.018265,
+    lng: 37.388748,
+  ),
+  SchoolModel(
+    name: 'GİBTÜ — İslam Bilim ve Teknoloji Üni.',
+    address: 'Beştepe Mah., 192090 Nolu Cad., Şahinbey, Gaziantep',
+    lat: 36.978439,
+    lng: 37.300538,
+  ),
+  SchoolModel(
+    name: 'Abdülkadir Konukoğlu Fen Lisesi',
+    address: 'Gazikent Mah., 02005 Nolu Sk., Şehitkamil, Gaziantep',
+    lat: 37.090579,
+    lng: 37.426529,
+  ),
+  SchoolModel(
+    name: 'Vehbi Dinçerler Fen Lisesi',
+    address: 'Osmangazi Mah., Batal Höyük Cad., Şehitkamil, Gaziantep',
+    lat: 37.058616,
+    lng: 37.311155,
+  ),
+];
+
+/// Yeni öğrenci eklerken gerçek Gaziantep mahalle/durak konumları.
+class StopPresetModel {
+  const StopPresetModel({
+    required this.label,
+    required this.lat,
+    required this.lng,
+  });
+
+  final String label;
+  final double lat;
+  final double lng;
+}
+
+const List<StopPresetModel> gaziantepStopPresets = [
+  StopPresetModel(label: 'İbrahimli 2. Bölge', lat: 37.0792, lng: 37.3298),
+  StopPresetModel(label: 'Batıkent Kavşağı', lat: 37.0760, lng: 37.3365),
+  StopPresetModel(label: 'Emek Mahallesi', lat: 37.0724, lng: 37.3452),
+  StopPresetModel(label: 'Güvenevler Bulvarı', lat: 37.0750, lng: 37.3540),
+  StopPresetModel(label: 'Binevler Meydanı', lat: 37.0472, lng: 37.3395),
+  StopPresetModel(label: 'Karataş 1. Bölge', lat: 37.0245, lng: 37.3418),
+  StopPresetModel(label: 'Akkent Parkı', lat: 37.0190, lng: 37.3585),
+  StopPresetModel(label: 'Yeditepe Kavşağı', lat: 37.0398, lng: 37.3310),
+  StopPresetModel(label: 'Gazikent Merkez', lat: 37.0910, lng: 37.3860),
+  StopPresetModel(label: 'Üniversite Bulvarı', lat: 37.0415, lng: 37.3215),
+  StopPresetModel(label: 'Sanko Park Çevresi', lat: 37.0688, lng: 37.3595),
+  StopPresetModel(label: 'İncilipınar Merkez', lat: 37.0675, lng: 37.3738),
+];
+
 enum UserRole { driver, parent }
 
 /// Bir öğrencinin belirli bir tarihteki yoklama ve biniş kaydı.
@@ -94,6 +156,9 @@ class StudentModel {
     required this.lat,
     required this.lng,
     required this.attending,
+    this.customStudentCode,
+    this.parentName,
+    this.customParentPhone,
     this.returnNote,
     this.absenceScope = 'Tüm Gün',
     this.boarded = false,
@@ -110,6 +175,9 @@ class StudentModel {
   final double lat;
   final double lng;
   final bool attending;
+  final String? customStudentCode;
+  final String? parentName;
+  final String? customParentPhone;
   final String? returnNote;
   final String absenceScope; // 'Sadece Sabah' veya 'Tüm Gün'
   final bool boarded;
@@ -119,18 +187,26 @@ class StudentModel {
   final String healthNote;
   final String emergencyContactPhone;
 
-  /// Servis sistemindeki kayıtlı öğrenci numarası (örn: 1001..1012).
-  String get studentCode => '${1000 + id}';
+  /// Servis sistemindeki kayıtlı öğrenci numarası (girilmediyse otomatik 1001..).
+  String get studentCode =>
+      (customStudentCode != null && customStudentCode!.trim().isNotEmpty)
+          ? customStudentCode!.trim()
+          : '${1000 + id}';
 
-  /// Servis sisteminde kayıtlı örnek veli telefon numarası.
+  /// Servis sisteminde kayıtlı veli telefon numarası.
   String get parentPhone =>
-      '0532 100 10 ${id.toString().padLeft(2, '0')}';
+      (customParentPhone != null && customParentPhone!.trim().isNotEmpty)
+          ? customParentPhone!.trim()
+          : '0532 100 10 ${id.toString().padLeft(2, '0')}';
 
   bool get hasHealthAlert =>
       healthTags.isNotEmpty || healthNote.trim().isNotEmpty;
 
   StudentModel copyWith({
     bool? attending,
+    String? customStudentCode,
+    String? parentName,
+    String? customParentPhone,
     String? returnNote,
     bool clearReturnNote = false,
     String? absenceScope,
@@ -149,6 +225,9 @@ class StudentModel {
       lat: lat,
       lng: lng,
       attending: attending ?? this.attending,
+      customStudentCode: customStudentCode ?? this.customStudentCode,
+      parentName: parentName ?? this.parentName,
+      customParentPhone: customParentPhone ?? this.customParentPhone,
       returnNote: clearReturnNote ? null : (returnNote ?? this.returnNote),
       absenceScope: absenceScope ?? this.absenceScope,
       boarded: boarded ?? this.boarded,

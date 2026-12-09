@@ -378,6 +378,10 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
 
         final details = <String>[
           'Öğrenci No: ${st.studentCode}',
+          if (st.parentName != null && st.parentName!.isNotEmpty)
+            'Veli: ${st.parentName} (${st.parentPhone})'
+          else
+            'Veli Tel: ${st.parentPhone}',
           if (!isSkipped && !isBoarded && stopsAway > 0)
             stopsAway == 1
                 ? 'Sıradaki durak (1 durak sonra)'
@@ -1003,6 +1007,8 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
             blockedCount: ctrl.blockedPoints.length,
             isUpdatingRoute: ctrl.isUpdatingRoute,
             isTripStarted: ctrl.isTripStarted,
+            isTripCancelled: ctrl.isTripCancelled,
+            busCapacity: ctrl.busCapacity,
             activeEmergencyHospital: emergencyHospital,
             scenarioOverlay: scenario,
             onOpenEmergency: widget.onOpenEmergency,
