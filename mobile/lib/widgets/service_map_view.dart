@@ -436,9 +436,12 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       // 1. TileLayer (OSM) -> 2. PolylineLayer (Eski ve Yeni Rota) -> 3. MarkerLayer (Duraklar ve Hastaneler)
       children: [
         TileLayer(
-          urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+          urlTemplate:
+              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+          subdomains: const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.decisionflow.guvenservis',
           maxNativeZoom: 19,
+          retinaMode: true,
           tileProvider: _effectiveTileProvider,
         ),
         PolylineLayer(
