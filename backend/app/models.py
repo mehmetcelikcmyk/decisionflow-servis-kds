@@ -6,9 +6,9 @@ class Coordinate(BaseModel):
     lat: float = Field(..., ge=-90.0, le=90.0)
     lng: float = Field(..., ge=-180.0, le=180.0)
 
-
 class BlockedPoint(Coordinate):
     reason: str = "Yol engeli"
+    type: Literal["road_closed", "heavy_traffic"] = "road_closed"
 
 
 class Student(BaseModel):

@@ -347,6 +347,7 @@ class BlockedPointModel {
         'lat': lat,
         'lng': lng,
         'reason': reason,
+        'type': type,
       };
 }
 

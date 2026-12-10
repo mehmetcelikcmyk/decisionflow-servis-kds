@@ -1,6 +1,7 @@
 from typing import Dict, List, Tuple
 import numpy as np
 import asyncio
+import math
 
 from .models import (
     BlockedPoint,
@@ -28,6 +29,106 @@ DEFAULT_CASE_WEIGHTS: Dict[str, EmergencyWeights] = {
 def estimate_fuel_liters(distance_km: float) -> float:
     return round(distance_km * FUEL_LITERS_PER_KM, 2)
 
+def build_route_waypoints(
+    start: Coordinate,
+    ordered_students: List[Student],
+    school: School,
+    blocked_points: List[BlockedPoint],
+) -> List[Tuple[float, float]]:
+    """Kapalı yolların çevresinden geçmek için ara sapma noktaları oluşturur."""
+    base_points = (
+        [(start.lat, start.lng)]
+        + [(student.lat, student.lng) for student in ordered_students]
+        + [(school.lat, school.lng)]
+    )
+
+    closed_points = [
+        point for point in blocked_points
+        if point.type == "road_closed"
+    ]
+
+    detours = {}
+
+    for blocked in closed_points:
+        best_segment = None
+
+        for index in range(len(base_points) - 1):
+            lat1, lng1 = base_points[index]
+            lat2, lng2 = base_points[index + 1]
+
+            mean_lat = math.radians((lat1 + lat2) / 2)
+            lng_scale = 111.32 * max(abs(math.cos(mean_lat)), 0.01)
+
+            ax, ay = lng1 * lng_scale, lat1 * 111.32
+            bx, by = lng2 * lng_scale, lat2 * 111.32
+            px, py = blocked.lng * lng_scale, blocked.lat * 111.32
+
+            dx, dy = bx - ax, by - ay
+            length_squared = dx * dx + dy * dy
+
+            if length_squared < 1e-9:
+                continue
+
+            t = max(
+                0.0,
+                min(1.0, ((px - ax) * dx + (py - ay) * dy) / length_squared),
+            )
+
+            projection_x = ax + t * dx
+            projection_y = ay + t * dy
+            distance = math.hypot(px - projection_x, py - projection_y)
+
+            if best_segment is None or distance < best_segment[0]:
+                best_segment = (
+                    distance, index, t, dx, dy,
+                    projection_x, projection_y, lng_scale,
+                )
+
+        if best_segment is None or best_segment[0] > 0.75:
+            continue
+
+        distance, index, t, dx, dy, proj_x, proj_y, lng_scale = best_segment
+        length = math.hypot(dx, dy)
+
+        if length < 1e-6:
+            continue
+
+        # Engelin koordinatlarını seçilen rota parçasının ölçeğine göre yeniden hesapla.
+        px = blocked.lng * lng_scale
+        py = blocked.lat * 111.32
+
+        cross = dx * (py - (base_points[index][0] * 111.32))
+        cross -= dy * (px - (base_points[index][1] * lng_scale))
+
+        side = -1.0 if cross > 0 else 1.0
+
+        offset = 0.55
+        along = min(0.25, length * 0.15)
+
+        perpendicular_x = -dy / length
+        perpendicular_y = dx / length
+
+        points = []
+        for direction in (-1.0, 1.0):
+            x = proj_x + (dx / length) * along * direction
+            x += perpendicular_x * offset * side
+
+            y = proj_y + (dy / length) * along * direction
+            y += perpendicular_y * offset * side
+
+            points.append((round(y / 111.32, 6), round(x / lng_scale, 6)))
+
+        detours.setdefault(index, []).extend(points)
+
+    waypoints = []
+
+    for index, point in enumerate(base_points[:-1]):
+        waypoints.append(point)
+        waypoints.extend(detours.get(index, []))
+
+    waypoints.append(base_points[-1])
+    return waypoints
+
 
 def order_stops_nearest_neighbor(
     start: Coordinate,
@@ -47,7 +148,10 @@ def order_stops_nearest_neighbor(
         mid_lng = (lng1 + lng2) / 2.0
         penalty = 0.0
         for blk in blocked_points:
-            if haversine_km(mid_lat, mid_lng, blk.lat, blk.lng) < 0.65:
+            if (
+                blk.type == "road_closed"
+                and haversine_km(mid_lat, mid_lng, blk.lat, blk.lng) < 0.65
+            ):
                 penalty += 2.5
         return base + penalty
 
