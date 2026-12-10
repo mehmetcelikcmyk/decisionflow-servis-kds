@@ -15,8 +15,11 @@ import '../models/kds_models.dart';
 /// hesaplaması yapar.
 class KdsApiService {
   KdsApiService({
-    this.baseUrl = 'http://127.0.0.1:8000',
-    this.useLiveBackend = false,
+    this.baseUrl = const String.fromEnvironment(
+      'API_BASE_URL',
+      defaultValue: 'https://theorem-cab-minute-chancellor.trycloudflare.com',
+    ),
+    this.useLiveBackend = true,
     http.Client? client,
   }) : _client = client ?? http.Client();
 

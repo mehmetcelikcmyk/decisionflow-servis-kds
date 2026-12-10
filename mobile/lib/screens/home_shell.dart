@@ -52,92 +52,6 @@ class _HomeShellState extends State<HomeShell> {
     );
   }
 
-  void _showBackendSettingsSheet() {
-    final urlController =
-        TextEditingController(text: widget.controller.backendUrl);
-    var liveSelected = widget.controller.useLiveBackend;
-
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setModalState) {
-            return Padding(
-              padding: EdgeInsets.fromLTRB(
-                20,
-                20,
-                20,
-                MediaQuery.of(ctx).viewInsets.bottom + 24,
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Sunucu Bağlantı Ayarı',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Canlı FastAPI sunucusuna bağlanmak için bu ayarı açabilirsiniz.',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                      'Canlı Sunucu Bağlantısı',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                    subtitle: Text(
-                      liveSelected
-                          ? 'Veriler FastAPI sunucusundan alınır.'
-                          : 'Çevrimdışı demo verileri kullanılır.',
-                    ),
-                    value: liveSelected,
-                    onChanged: (v) => setModalState(() => liveSelected = v),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: urlController,
-                    enabled: liveSelected,
-                    decoration: const InputDecoration(
-                      labelText: 'Sunucu Adresi',
-                      hintText: 'http://127.0.0.1:8000',
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton(
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      await widget.controller.toggleBackendMode(
-                        live: liveSelected,
-                        customUrl: urlController.text,
-                      );
-                    },
-                    child: const Text('Kaydet'),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -219,8 +133,6 @@ class _HomeShellState extends State<HomeShell> {
                 onSelected: (value) {
                   if (value == 'settings') {
                     showServiceSettingsSheet(context, widget.controller);
-                  } else if (value == 'server') {
-                    _showBackendSettingsSheet();
                   } else if (value == 'logout') {
                     ctrl.logout();
                   }
@@ -233,16 +145,6 @@ class _HomeShellState extends State<HomeShell> {
                         Icon(Icons.tune_rounded, size: 18),
                         SizedBox(width: 10),
                         Flexible(child: Text('Servis Ayarları')),
-                      ],
-                    ),
-                  ),
-                  PopupMenuItem(
-                    value: 'server',
-                    child: Row(
-                      children: [
-                        Icon(Icons.settings_ethernet_rounded, size: 18),
-                        SizedBox(width: 10),
-                        Flexible(child: Text('Sunucu Bağlantısı')),
                       ],
                     ),
                   ),
