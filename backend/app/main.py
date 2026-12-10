@@ -6,10 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from . import database
 from .kds_engine import (
     DEFAULT_CASE_WEIGHTS,
+    build_route_waypoints,
     estimate_fuel_liters,
     order_stops_nearest_neighbor,
     rank_hospitals_topsis,
 )
+
 from .models import (
     AttendanceUpdateRequest,
     EmergencyHospitalRequest,
@@ -85,7 +87,6 @@ async def get_hospitals():
     hospitals = database.list_hospitals()
     return {"hospitals": [h.model_dump() for h in hospitals]}
 
-
 @app.post("/api/route/optimize", response_model=OptimizeRouteResponse)
 async def optimize_route(req: OptimizeRouteRequest):
     school = database.get_school()
@@ -96,30 +97,53 @@ async def optimize_route(req: OptimizeRouteRequest):
     skipped_ids = [s.id for s in all_students if s.id not in attending_set]
 
     if not active_students:
-        raise HTTPException(status_code=400, detail="En az bir öğrenci seçili olmalıdır.")
+        raise HTTPException(
+            status_code=400,
+            detail="En az bir öğrenci seçili olmalıdır.",
+        )
 
     ordered_active = order_stops_nearest_neighbor(
         req.bus_location, active_students, school, req.blocked_points
     )
-    active_waypoints = (
-        [(req.bus_location.lat, req.bus_location.lng)]
-        + [(s.lat, s.lng) for s in ordered_active]
-        + [(school.lat, school.lng)]
+    active_waypoints = build_route_waypoints(
+        req.bus_location,
+        ordered_active,
+        school,
+        req.blocked_points,
     )
     active_route = await route_provider.get_route(active_waypoints)
 
     ordered_all = order_stops_nearest_neighbor(
         req.bus_location, all_students, school, req.blocked_points
     )
-    all_waypoints = (
-        [(req.bus_location.lat, req.bus_location.lng)]
-        + [(s.lat, s.lng) for s in ordered_all]
-        + [(school.lat, school.lng)]
+    all_waypoints = build_route_waypoints(
+        req.bus_location,
+        ordered_all,
+        school,
+        req.blocked_points,
     )
     all_route = await route_provider.get_route(all_waypoints)
 
-    saved_min = round(max(all_route.duration_min - active_route.duration_min, 0.0), 1)
-    saved_km = max(all_route.distance_km - active_route.distance_km, 0.0)
+    # Yoğun trafik mesafeyi değiştirmez, tahmini süreyi artırır.
+    heavy_traffic_count = sum(
+        1 for point in req.blocked_points
+        if point.type == "heavy_traffic"
+    )
+    heavy_traffic_delay_min = heavy_traffic_count * 2.5
+
+    active_duration_min = (
+        active_route.duration_min + heavy_traffic_delay_min
+    )
+    all_duration_min = (
+        all_route.duration_min + heavy_traffic_delay_min
+    )
+
+    saved_min = round(
+        max(all_duration_min - active_duration_min, 0.0), 1
+    )
+    saved_km = max(
+        all_route.distance_km - active_route.distance_km, 0.0
+    )
     saved_fuel = estimate_fuel_liters(saved_km)
 
     if skipped_ids:
@@ -128,20 +152,22 @@ async def optimize_route(req: OptimizeRouteRequest):
             f"{saved_min} dakika ve {saved_fuel} litre yakıt tasarrufu sağlandı."
         )
     else:
-        summary = f"Tüm {len(active_students)} öğrenci için en verimli güzergah oluşturuldu."
+        summary = (
+            f"Tüm {len(active_students)} öğrenci için "
+            "en verimli güzergah oluşturuldu."
+        )
 
     return OptimizeRouteResponse(
         ordered_stop_ids=[s.id for s in ordered_active],
         skipped_student_ids=skipped_ids,
         total_distance_km=active_route.distance_km,
-        total_duration_min=active_route.duration_min,
+        total_duration_min=active_duration_min,
         saved_duration_min=saved_min,
         saved_fuel_liters=saved_fuel,
         provider=active_route.provider,
         polyline=active_route.polyline,
         summary_text=summary,
     )
-
 
 @app.post("/api/emergency/hospital", response_model=EmergencyHospitalResponse)
 async def select_emergency_hospital(req: EmergencyHospitalRequest):
@@ -179,7 +205,6 @@ async def select_emergency_hospital(req: EmergencyHospitalRequest):
 async def get_emergency_logs():
     return {"logs": database.list_emergency_logs()}
 
-
 @app.post("/api/route/what-if", response_model=WhatIfResponse)
 async def run_what_if_scenario(req: WhatIfRequest):
     school = database.get_school()
@@ -188,29 +213,48 @@ async def run_what_if_scenario(req: WhatIfRequest):
     active_students = [s for s in all_students if s.id in attending_set]
 
     if not active_students:
-        raise HTTPException(status_code=400, detail="Senaryo için en az bir öğrenci seçilmelidir.")
+        raise HTTPException(
+            status_code=400,
+            detail="Senaryo için en az bir öğrenci seçilmelidir.",
+        )
 
-    base_ordered = order_stops_nearest_neighbor(req.bus_location, active_students, school, [])
-    base_waypoints = (
-        [(req.bus_location.lat, req.bus_location.lng)]
-        + [(s.lat, s.lng) for s in base_ordered]
-        + [(school.lat, school.lng)]
+    # Normal rota: herhangi bir engel yok.
+    base_ordered = order_stops_nearest_neighbor(
+        req.bus_location, active_students, school, []
+    )
+    base_waypoints = build_route_waypoints(
+        req.bus_location,
+        base_ordered,
+        school,
+        [],
     )
     base_res = await route_provider.get_route(base_waypoints)
 
+    # Senaryo rotası: kapalı yollar için ara sapma noktaları.
     scen_ordered = order_stops_nearest_neighbor(
         req.bus_location, active_students, school, req.blocked_points
     )
-    scen_waypoints = (
-        [(req.bus_location.lat, req.bus_location.lng)]
-        + [(s.lat, s.lng) for s in scen_ordered]
-        + [(school.lat, school.lng)]
+    scen_waypoints = build_route_waypoints(
+        req.bus_location,
+        scen_ordered,
+        school,
+        req.blocked_points,
     )
     scen_res = await route_provider.get_route(scen_waypoints)
 
-    block_extra_km = round(len(req.blocked_points) * 1.15, 2)
-    scen_dist = round(scen_res.distance_km + block_extra_km, 2)
-    scen_dur = round((scen_res.duration_min * req.traffic_multiplier) + len(req.blocked_points) * 3.5, 1)
+    # Yoğun trafik geçişe izin verir; yalnızca tahmini süreyi artırır.
+    heavy_traffic_count = sum(
+        1 for point in req.blocked_points
+        if point.type == "heavy_traffic"
+    )
+    heavy_traffic_delay_min = heavy_traffic_count * 2.5
+
+    scen_dist = round(scen_res.distance_km, 2)
+    scen_dur = round(
+        (scen_res.duration_min + heavy_traffic_delay_min)
+        * req.traffic_multiplier,
+        1,
+    )
 
     baseline_metrics = ScenarioMetrics(
         distance_km=base_res.distance_km,
@@ -223,20 +267,30 @@ async def run_what_if_scenario(req: WhatIfRequest):
         estimated_fuel_liters=estimate_fuel_liters(scen_dist),
     )
     delta = ScenarioDelta(
-        distance_diff_km=round(scenario_metrics.distance_km - baseline_metrics.distance_km, 2),
-        duration_diff_min=round(scenario_metrics.duration_min - baseline_metrics.duration_min, 1),
+        distance_diff_km=round(
+            scenario_metrics.distance_km - baseline_metrics.distance_km, 2
+        ),
+        duration_diff_min=round(
+            scenario_metrics.duration_min - baseline_metrics.duration_min, 1
+        ),
         fuel_diff_liters=round(
-            scenario_metrics.estimated_fuel_liters - baseline_metrics.estimated_fuel_liters, 2
+            scenario_metrics.estimated_fuel_liters
+            - baseline_metrics.estimated_fuel_liters,
+            2,
         ),
     )
 
     if delta.duration_diff_min > 5.0:
         rec = (
             f"Gecikme {delta.duration_diff_min} dakika artıyor, "
-            "alternatif yan yol güzergahına geçilmesi ve velilere bildirim atılması önerilir."
+            "alternatif yan yol güzergahına geçilmesi ve "
+            "velilere bildirim atılması önerilir."
         )
     else:
-        rec = "Gecikme kritik eşik altında, mevcut optimize rota korunabilir."
+        rec = (
+            "Gecikme kritik eşik altında, "
+            "mevcut optimize rota korunabilir."
+        )
 
     return WhatIfResponse(
         baseline=baseline_metrics,
