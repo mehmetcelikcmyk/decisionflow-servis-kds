@@ -166,6 +166,10 @@ class KdsApiService {
                 'bus_location': busLocation.toJson(),
                 'attending_student_ids': attendingStudentIds,
                 'blocked_points': blockedPoints.map((b) => b.toJson()).toList(),
+                // Uygulamadaki güncel okul ve öğrenci listesi gönderilir. Böylece
+                // sunucu veritabanındaki eski veriyle farklı bir rota çizmez.
+                'school': school.toJson(),
+                'students': allStudents.map((s) => s.toJson()).toList(),
               }),
             )
             .timeout(_timeout);

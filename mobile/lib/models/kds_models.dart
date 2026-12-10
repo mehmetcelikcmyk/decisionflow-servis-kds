@@ -37,6 +37,13 @@ class SchoolModel {
       lng: (json['lng'] as num).toDouble(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        'address': address,
+        'lat': lat,
+        'lng': lng,
+      };
 }
 
 /// Gaziantep içi OpenStreetMap doğrulamalı gerçek okul hedefleri.

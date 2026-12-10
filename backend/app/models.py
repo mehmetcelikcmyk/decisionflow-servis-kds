@@ -1,4 +1,4 @@
-from typing import List, Optional, Literal
+from typing import Dict, List, Optional, Literal
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -44,6 +44,10 @@ class OptimizeRouteRequest(BaseModel):
     bus_location: Coordinate
     attending_student_ids: List[int]
     blocked_points: List[BlockedPoint] = Field(default_factory=list)
+    # Istege bagli. Mobil uygulama kendi okul ve ogrenci listesini gonderirse
+    # sunucu veritabani yerine bunlari kullanir, boylece iki taraf ayni rotayi gorur.
+    students: Optional[List[Student]] = None
+    school: Optional[School] = None
 
 
 class OptimizeRouteResponse(BaseModel):
@@ -56,6 +60,9 @@ class OptimizeRouteResponse(BaseModel):
     provider: str
     polyline: List[List[float]]
     summary_text: str
+    # Durak numarasina gore okula varistan once tahmini gelis suresi (dk) ve mesafe (km).
+    stop_eta_minutes: Dict[int, float] = Field(default_factory=dict)
+    stop_distance_km: Dict[int, float] = Field(default_factory=dict)
 
 
 class EmergencyWeights(BaseModel):

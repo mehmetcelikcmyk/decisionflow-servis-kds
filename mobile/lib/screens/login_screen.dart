@@ -3,13 +3,13 @@ import 'package:flutter/material.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/student_management_sheet.dart';
 
-/// İki Taraflı Kapalı Sistem Giriş Ekranı (Şoför & Veli/Öğrenci).
+/// Sade giriş ekranı.
 ///
-/// Serbest "Kayıt Ol" yerine yalnızca okul servis sisteminde kayıtlı
-/// öğrencilerin öğrenci numarası + kayıtlı veli telefonu ile hesaplarını
-/// doğrulayabildiği güvenli giriş tasarımı sunar.
+/// Her rol için en fazla iki alan vardır. Kapasite, okul ve öğrenci listesi
+/// gibi kurulum işleri giriş sonrasında şoför menüsündeki "Servis Ayarları"
+/// bölümüne taşındı. Veli ilk girişte küçük bir bağlantıyla etkinleştirme
+/// adımına geçer.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.controller});
 
@@ -25,31 +25,16 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscurePin = true;
   String? _formError;
 
-  final _driverPlateController = TextEditingController(text: '27 S 1042');
-  final _driverPinController = TextEditingController(text: '1234');
-  late final TextEditingController _driverCapacityController;
-  late SchoolModel _selectedSchool;
-
+  final _driverPlateController = TextEditingController();
+  final _driverPinController = TextEditingController();
   final _parentIdController = TextEditingController();
   final _parentPhoneController = TextEditingController();
   final _parentPinController = TextEditingController();
 
   @override
-  void initState() {
-    super.initState();
-    _driverCapacityController =
-        TextEditingController(text: '${widget.controller.busCapacity}');
-    final matchIdx = gaziantepRealSchools
-        .indexWhere((s) => s.name == widget.controller.school.name);
-    _selectedSchool =
-        matchIdx != -1 ? gaziantepRealSchools[matchIdx] : gaziantepRealSchools.first;
-  }
-
-  @override
   void dispose() {
     _driverPlateController.dispose();
     _driverPinController.dispose();
-    _driverCapacityController.dispose();
     _parentIdController.dispose();
     _parentPhoneController.dispose();
     _parentPinController.dispose();
@@ -59,20 +44,11 @@ class _LoginScreenState extends State<LoginScreen> {
   void _submit() {
     setState(() => _formError = null);
 
-    String? error;
+    final String? error;
     if (_selectedRole == UserRole.driver) {
-      final parsedCap = int.tryParse(_driverCapacityController.text.trim());
-      if (parsedCap == null || parsedCap < 4 || parsedCap > 55) {
-        setState(
-          () => _formError = 'Lütfen geçerli bir otobüs kapasitesi girin (4-55 kişi).',
-        );
-        return;
-      }
       error = widget.controller.loginAsDriver(
         plateOrCode: _driverPlateController.text,
         pin: _driverPinController.text,
-        capacity: parsedCap,
-        targetSchool: _selectedSchool,
       );
     } else if (_isActivationMode) {
       error = widget.controller.activateRegisteredParent(
@@ -104,7 +80,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
   void _quickDemoParent() {
     _parentIdController.text = '1001';
-    _parentPhoneController.text = '0532 100 10 01';
     _parentPinController.text = '1234';
     setState(() {
       _selectedRole = UserRole.parent;
@@ -112,6 +87,152 @@ class _LoginScreenState extends State<LoginScreen> {
       _formError = null;
     });
     _submit();
+  }
+
+  void _selectRole(UserRole role) {
+    setState(() {
+      _selectedRole = role;
+      _isActivationMode = false;
+      _formError = null;
+    });
+  }
+
+  InputDecoration _fieldDecoration({
+    required String label,
+    required IconData icon,
+    String? hint,
+    Widget? suffix,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      prefixIcon: Icon(icon, size: 20),
+      suffixIcon: suffix,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+    );
+  }
+
+  Widget _pinField({
+    required Key fieldKey,
+    required TextEditingController controller,
+    required String label,
+    String? hint,
+  }) {
+    return TextField(
+      key: fieldKey,
+      controller: controller,
+      obscureText: _obscurePin,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.done,
+      onSubmitted: (_) => _submit(),
+      decoration: _fieldDecoration(
+        label: label,
+        hint: hint,
+        icon: Icons.lock_outline,
+        suffix: IconButton(
+          tooltip: _obscurePin ? 'Şifreyi göster' : 'Şifreyi gizle',
+          onPressed: () => setState(() => _obscurePin = !_obscurePin),
+          icon: Icon(
+            _obscurePin
+                ? Icons.visibility_outlined
+                : Icons.visibility_off_outlined,
+            size: 20,
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _driverFields() {
+    return [
+      TextField(
+        key: const Key('driver_plate_field'),
+        controller: _driverPlateController,
+        textCapitalization: TextCapitalization.characters,
+        textInputAction: TextInputAction.next,
+        decoration: _fieldDecoration(
+          label: 'Servis plakası',
+          hint: '27 S 1042',
+          icon: Icons.directions_bus_rounded,
+        ),
+      ),
+      const SizedBox(height: 14),
+      _pinField(
+        fieldKey: const Key('driver_pin_field'),
+        controller: _driverPinController,
+        label: 'Şifre',
+      ),
+    ];
+  }
+
+  List<Widget> _parentFields() {
+    return [
+      TextField(
+        key: const Key('parent_student_code_field'),
+        controller: _parentIdController,
+        keyboardType: TextInputType.number,
+        textInputAction: TextInputAction.next,
+        decoration: _fieldDecoration(
+          label: 'Öğrenci numarası',
+          hint: 'Örn: 1001',
+          icon: Icons.badge_outlined,
+        ),
+      ),
+      if (_isActivationMode) ...[
+        const SizedBox(height: 14),
+        TextField(
+          key: const Key('parent_phone_field'),
+          controller: _parentPhoneController,
+          keyboardType: TextInputType.phone,
+          textInputAction: TextInputAction.next,
+          decoration: _fieldDecoration(
+            label: 'Okula kayıtlı veli telefonu',
+            hint: '0532 100 10 01',
+            icon: Icons.phone_outlined,
+          ),
+        ),
+      ],
+      const SizedBox(height: 14),
+      _pinField(
+        fieldKey: const Key('parent_pin_field'),
+        controller: _parentPinController,
+        label: _isActivationMode ? 'Yeni şifre belirleyin' : 'Şifre',
+        hint: _isActivationMode ? 'En az 4 hane' : null,
+      ),
+    ];
+  }
+
+  Widget _errorBanner(String message) {
+    return Container(
+      key: const Key('login_error_banner'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF5F5),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.emergencyRed.withValues(alpha: 0.4)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.error_outline_rounded,
+            color: AppTheme.emergencyRed,
+            size: 19,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: AppTheme.emergencyRedDark,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -129,7 +250,6 @@ class _LoginScreenState extends State<LoginScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Marka başlığı ve logo
                   Center(
                     child: Container(
                       width: 84,
@@ -165,18 +285,16 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    'Akıllı Okul Servisi • ${widget.controller.school.name}',
+                  const Text(
+                    'Okul servisinizi tek ekrandan takip edin',
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                       color: AppTheme.textSecondary,
                     ),
                   ),
                   const SizedBox(height: 24),
-
-                  // 2 Taraflı Rol Seçici (Şoför / Veli-Öğrenci)
                   Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
@@ -190,432 +308,108 @@ class _LoginScreenState extends State<LoginScreen> {
                           child: _RoleTabButton(
                             buttonKey: const Key('role_tab_driver'),
                             icon: Icons.directions_bus_filled_rounded,
-                            label: 'Şoför Girişi',
+                            label: 'Şoför',
                             selected: isDriver,
-                            onTap: () => setState(() {
-                              _selectedRole = UserRole.driver;
-                              _formError = null;
-                            }),
+                            onTap: () => _selectRole(UserRole.driver),
                           ),
                         ),
                         Expanded(
                           child: _RoleTabButton(
                             buttonKey: const Key('role_tab_parent'),
                             icon: Icons.family_restroom_rounded,
-                            label: 'Veli / Öğrenci',
+                            label: 'Veli',
                             selected: !isDriver,
-                            onTap: () => setState(() {
-                              _selectedRole = UserRole.parent;
-                              _formError = null;
-                            }),
+                            onTap: () => _selectRole(UserRole.parent),
                           ),
                         ),
                       ],
                     ),
                   ),
                   const SizedBox(height: 16),
-
-                  // Ana giriş kartı
                   Card(
                     child: Padding(
                       padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (!isDriver) ...[
-                            // Kapalı sistem güvenlik bilgi bandı
-                            Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color:
-                                    AppTheme.primaryBlue.withValues(alpha: 0.07),
-                                borderRadius: BorderRadius.circular(12),
+                          if (!isDriver && _isActivationMode) ...[
+                            const Text(
+                              'Hesabınızı etkinleştirin',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.textPrimary,
                               ),
-                              child: Row(
-                                children: [
-                                  const Icon(
-                                    Icons.verified_user_outlined,
-                                    size: 20,
-                                    color: AppTheme.primaryBlue,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      'Yalnızca okul yönetiminin servis sistemine kaydettiği öğrenciler girebilir; atanan servis (${widget.controller.driverProfile.plate}) ve şoför otomatik eşleşir.',
-                                      style: const TextStyle(
-                                        fontSize: 12,
-                                        color: AppTheme.textPrimary,
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                            ),
+                            const SizedBox(height: 4),
+                            const Text(
+                              'Öğrenci numaranızı ve okula kayıtlı telefonunuzu girin, kendi şifrenizi belirleyin.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: AppTheme.textSecondary,
+                                height: 1.35,
                               ),
                             ),
                             const SizedBox(height: 14),
-                            // Giriş Yap / İlk Giriş Doğrulama seçici
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: ChoiceChip(
-                                    key: const Key('parent_mode_login'),
-                                    label: const SizedBox(
-                                      width: double.infinity,
-                                      child: Text(
-                                        'Giriş Yap',
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                    selected: !_isActivationMode,
-                                    onSelected: (_) => setState(() {
-                                      _isActivationMode = false;
-                                      _formError = null;
-                                    }),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: ChoiceChip(
-                                    key: const Key('parent_mode_activate'),
-                                    label: const SizedBox(
-                                      width: double.infinity,
-                                      child: Text(
-                                        'İlk Giriş Doğrula',
-                                        textAlign: TextAlign.center,
-                                      ),
-                                    ),
-                                    selected: _isActivationMode,
-                                    onSelected: (_) => setState(() {
-                                      _isActivationMode = true;
-                                      _formError = null;
-                                    }),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 16),
                           ],
-
-                          if (isDriver) ...[
-                            TextField(
-                              key: const Key('driver_plate_field'),
-                              controller: _driverPlateController,
-                              textCapitalization: TextCapitalization.characters,
-                              decoration: InputDecoration(
-                                labelText: 'Servis Plakası veya Şoför Kodu',
-                                hintText: '27 S 1042',
-                                prefixIcon:
-                                    const Icon(Icons.badge_outlined, size: 20),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            TextField(
-                              key: const Key('driver_pin_field'),
-                              controller: _driverPinController,
-                              obscureText: _obscurePin,
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                labelText: 'Şifre',
-                                prefixIcon:
-                                    const Icon(Icons.lock_outline, size: 20),
-                                suffixIcon: IconButton(
-                                  onPressed: () => setState(
-                                    () => _obscurePin = !_obscurePin,
-                                  ),
-                                  icon: Icon(
-                                    _obscurePin
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 20,
-                                  ),
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                            TextField(
-                              key: const Key('driver_capacity_field'),
-                              controller: _driverCapacityController,
-                              keyboardType: TextInputType.number,
-                              onChanged: (val) {
-                                final parsed = int.tryParse(val.trim());
-                                if (parsed != null && parsed >= 4 && parsed <= 55) {
-                                  widget.controller.updateBusCapacity(parsed);
-                                }
-                              },
-                              decoration: InputDecoration(
-                                labelText: 'Otobüs Kapasitesi (Kaç Kişilik)',
-                                hintText: 'Örn: 16',
-                                prefixIcon: const Icon(
-                                  Icons.event_seat_rounded,
-                                  size: 20,
-                                ),
-                                suffixText: 'kişilik',
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 6,
-                              children: const [14, 16, 19, 27].map((cap) {
-                                return ActionChip(
-                                  label: Text('$cap kişilik'),
-                                  visualDensity: VisualDensity.compact,
-                                  onPressed: () {
-                                    setState(() {
-                                      _driverCapacityController.text = '$cap';
-                                    });
-                                    widget.controller.updateBusCapacity(cap);
-                                  },
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 12),
-                            DropdownButtonFormField<SchoolModel>(
-                              key: const Key('driver_school_dropdown'),
-                              initialValue: _selectedSchool,
-                              isExpanded: true,
-                              decoration: InputDecoration(
-                                labelText: 'Hedef Okul (Gerçek Okul Rotası)',
-                                prefixIcon:
-                                    const Icon(Icons.school_rounded, size: 20),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                              items: gaziantepRealSchools
-                                  .map(
-                                    (s) => DropdownMenuItem<SchoolModel>(
-                                      value: s,
-                                      child: Text(
-                                        s.name,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                  )
-                                  .toList(),
-                              onChanged: (school) {
-                                if (school != null) {
-                                  setState(() => _selectedSchool = school);
-                                }
-                              },
-                            ),
-                            const SizedBox(height: 12),
-                            OutlinedButton.icon(
-                              key: const Key('login_manage_students_button'),
-                              onPressed: () async {
-                                final parsedCap = int.tryParse(
-                                  _driverCapacityController.text.trim(),
-                                );
-                                if (parsedCap != null &&
-                                    parsedCap >= 4 &&
-                                    parsedCap <= 55) {
-                                  widget.controller.updateBusCapacity(parsedCap);
-                                }
-                                await showDriverStudentSetupSheet(
-                                  context,
-                                  widget.controller,
-                                );
-                                if (mounted) setState(() {});
-                              },
-                              icon: const Icon(Icons.groups_rounded, size: 19),
-                              label: Text(
-                                'Öğrencileri Gir / Düzenle (${widget.controller.students.length}/${widget.controller.busCapacity} kişi)',
-                              ),
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size.fromHeight(44),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                          ] else ...[
-                            TextField(
-                              key: const Key('parent_student_code_field'),
-                              controller: _parentIdController,
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                labelText: _isActivationMode
-                                    ? 'Kayıtlı Öğrenci Numarası'
-                                    : 'Öğrenci No veya Veli Telefonu',
-                                hintText: _isActivationMode
-                                    ? 'Örn: 1001'
-                                    : 'Örn: 1001 veya 0532 100 10 01',
-                                prefixIcon:
-                                    const Icon(Icons.school_outlined, size: 20),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                            if (_isActivationMode) ...[
-                              const SizedBox(height: 12),
-                              TextField(
-                                key: const Key('parent_phone_field'),
-                                controller: _parentPhoneController,
-                                keyboardType: TextInputType.phone,
-                                decoration: InputDecoration(
-                                  labelText: 'Okulda Kayıtlı Veli Telefonu',
-                                  hintText: '0532 100 10 01',
-                                  prefixIcon: const Icon(
-                                    Icons.phone_outlined,
-                                    size: 20,
-                                  ),
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(12),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            const SizedBox(height: 12),
-                            TextField(
-                              key: const Key('parent_pin_field'),
-                              controller: _parentPinController,
-                              obscureText: _obscurePin,
-                              keyboardType: TextInputType.number,
-                              decoration: InputDecoration(
-                                labelText: _isActivationMode
-                                    ? 'Yeni Şifre Belirleyin'
-                                    : 'Şifre',
-                                hintText: 'En az 4 hane',
-                                prefixIcon:
-                                    const Icon(Icons.lock_outline, size: 20),
-                                suffixIcon: IconButton(
-                                  onPressed: () => setState(
-                                    () => _obscurePin = !_obscurePin,
-                                  ),
-                                  icon: Icon(
-                                    _obscurePin
-                                        ? Icons.visibility_outlined
-                                        : Icons.visibility_off_outlined,
-                                    size: 20,
-                                  ),
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                ),
-                              ),
-                            ),
-                          ],
-
+                          ...(isDriver ? _driverFields() : _parentFields()),
                           if (_formError != null) ...[
                             const SizedBox(height: 14),
-                            Container(
-                              key: const Key('login_error_banner'),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFFF5F5),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: AppTheme.emergencyRed
-                                      .withValues(alpha: 0.4),
-                                ),
-                              ),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Icon(
-                                    Icons.error_outline_rounded,
-                                    color: AppTheme.emergencyRed,
-                                    size: 19,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      _formError!,
-                                      style: const TextStyle(
-                                        fontSize: 12.5,
-                                        color: AppTheme.emergencyRedDark,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
+                            _errorBanner(_formError!),
                           ],
-
                           const SizedBox(height: 18),
                           FilledButton(
                             key: const Key('login_submit_button'),
                             onPressed: _submit,
                             child: Text(
-                              isDriver
-                                  ? 'Şoför Paneline Gir'
-                                  : (_isActivationMode
-                                      ? 'Kaydı Doğrula ve Giriş Yap'
-                                      : 'Veli Paneline Gir'),
+                              !isDriver && _isActivationMode
+                                  ? 'Etkinleştir ve Giriş Yap'
+                                  : 'Giriş Yap',
                             ),
                           ),
+                          if (!isDriver)
+                            TextButton(
+                              key: const Key('parent_mode_toggle'),
+                              onPressed: () => setState(() {
+                                _isActivationMode = !_isActivationMode;
+                                _formError = null;
+                              }),
+                              child: Text(
+                                _isActivationMode
+                                    ? 'Zaten şifrem var, giriş yap'
+                                    : 'İlk kez mi giriyorsunuz? Hesabımı etkinleştir',
+                              ),
+                            ),
                         ],
                       ),
                     ),
                   ),
-
-                  const SizedBox(height: 18),
-
-                  // Hızlı demo kısayolları (sunum ve test kolaylığı için)
-                  const Text(
-                    'Hızlı Demo Girişi',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
+                  const SizedBox(height: 14),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 4,
                     children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('quick_demo_driver'),
-                          onPressed: _quickDemoDriver,
-                          icon: const Icon(Icons.directions_bus_rounded, size: 17),
-                          label: const Text(
-                            'Şoför Demo',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 11,
-                              horizontal: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
+                      const Text(
+                        'Sunum için',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
                         ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('quick_demo_parent'),
-                          onPressed: _quickDemoParent,
-                          icon: const Icon(Icons.person_outline_rounded, size: 17),
-                          label: const Text(
-                            'Veli Demo',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: 11,
-                              horizontal: 8,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                          ),
-                        ),
+                      TextButton(
+                        key: const Key('quick_demo_driver'),
+                        onPressed: _quickDemoDriver,
+                        child: const Text('Şoför demosu'),
+                      ),
+                      const Text(
+                        '•',
+                        style: TextStyle(color: AppTheme.textSecondary),
+                      ),
+                      TextButton(
+                        key: const Key('quick_demo_parent'),
+                        onPressed: _quickDemoParent,
+                        child: const Text('Veli demosu'),
                       ),
                     ],
                   ),
@@ -664,16 +458,14 @@ class _RoleTabButton extends StatelessWidget {
                 color: selected ? Colors.white : AppTheme.textSecondary,
               ),
               const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: selected ? Colors.white : AppTheme.textSecondary,
-                  ),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : AppTheme.textSecondary,
                 ),
               ),
             ],

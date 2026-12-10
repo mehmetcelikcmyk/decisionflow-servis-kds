@@ -1,4 +1,5 @@
 from typing import List
+import asyncio
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -7,6 +8,7 @@ from . import database
 from .kds_engine import (
     DEFAULT_CASE_WEIGHTS,
     build_route_waypoints,
+    compute_stop_etas,
     estimate_fuel_liters,
     order_stops_nearest_neighbor,
     rank_hospitals_topsis,
@@ -89,8 +91,9 @@ async def get_hospitals():
 
 @app.post("/api/route/optimize", response_model=OptimizeRouteResponse)
 async def optimize_route(req: OptimizeRouteRequest):
-    school = database.get_school()
-    all_students = database.list_students()
+    # Mobil uygulama okul ve ogrenci listesini gonderdiyse onu kullan, yoksa veritabani.
+    school = req.school or database.get_school()
+    all_students = req.students or database.list_students()
 
     attending_set = set(req.attending_student_ids)
     active_students = [s for s in all_students if s.id in attending_set]
@@ -111,8 +114,6 @@ async def optimize_route(req: OptimizeRouteRequest):
         school,
         req.blocked_points,
     )
-    active_route = await route_provider.get_route(active_waypoints)
-
     ordered_all = order_stops_nearest_neighbor(
         req.bus_location, all_students, school, req.blocked_points
     )
@@ -122,7 +123,11 @@ async def optimize_route(req: OptimizeRouteRequest):
         school,
         req.blocked_points,
     )
-    all_route = await route_provider.get_route(all_waypoints)
+    # Iki rota birbirinden bagimsiz oldugu icin ayni anda hesaplanir, bekleme yarilanir.
+    active_route, all_route = await asyncio.gather(
+        route_provider.get_route(active_waypoints),
+        route_provider.get_route(all_waypoints),
+    )
 
     # Yoğun trafik mesafeyi değiştirmez, tahmini süreyi artırır.
     heavy_traffic_count = sum(
@@ -157,6 +162,19 @@ async def optimize_route(req: OptimizeRouteRequest):
             "en verimli güzergah oluşturuldu."
         )
 
+    duration_scale = (
+        active_duration_min / active_route.duration_min
+        if active_route.duration_min > 0
+        else 1.0
+    )
+    stop_eta, stop_dist = compute_stop_etas(
+        active_waypoints,
+        active_route.leg_durations_min,
+        active_route.leg_distances_km,
+        ordered_active,
+        duration_scale,
+    )
+
     return OptimizeRouteResponse(
         ordered_stop_ids=[s.id for s in ordered_active],
         skipped_student_ids=skipped_ids,
@@ -167,6 +185,8 @@ async def optimize_route(req: OptimizeRouteRequest):
         provider=active_route.provider,
         polyline=active_route.polyline,
         summary_text=summary,
+        stop_eta_minutes=stop_eta,
+        stop_distance_km=stop_dist,
     )
 
 @app.post("/api/emergency/hospital", response_model=EmergencyHospitalResponse)

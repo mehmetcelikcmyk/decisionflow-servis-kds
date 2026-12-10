@@ -29,6 +29,52 @@ DEFAULT_CASE_WEIGHTS: Dict[str, EmergencyWeights] = {
 def estimate_fuel_liters(distance_km: float) -> float:
     return round(distance_km * FUEL_LITERS_PER_KM, 2)
 
+BOARDING_DWELL_MIN = 0.7
+
+
+def compute_stop_etas(
+    waypoints: List[Tuple[float, float]],
+    leg_durations_min: List[float],
+    leg_distances_km: List[float],
+    ordered_students: List[Student],
+    duration_scale: float = 1.0,
+) -> Tuple[Dict[int, float], Dict[int, float]]:
+    """Her ogrenci duragi icin servisin o duraga varis suresini ve mesafesini hesaplar.
+
+    Bacak sureleri sirayla toplanir. Daha once binen her ogrenci icin durakta
+    bekleme suresi eklenir, boylece veliye giden tahmin gercege yakin olur.
+    Toplam rota suresine bekleme eklenmez, o deger sadece surus suresidir.
+    Bacak sayisi ara nokta sayisiyla uyusmazsa bos sonuc doner.
+    """
+    if len(leg_durations_min) != len(waypoints) - 1 or len(leg_distances_km) != len(waypoints) - 1:
+        return {}, {}
+
+    # Ayni koordinatta birden fazla ogrenci varsa sirayla eslestirilir.
+    ids_by_coord: Dict[Tuple[float, float], List[int]] = {}
+    for student in ordered_students:
+        key = (round(student.lat, 6), round(student.lng, 6))
+        ids_by_coord.setdefault(key, []).append(student.id)
+
+    eta: Dict[int, float] = {}
+    dist: Dict[int, float] = {}
+    cumulative_min = 0.0
+    cumulative_km = 0.0
+    served = 0
+
+    for index in range(1, len(waypoints)):
+        cumulative_min += leg_durations_min[index - 1] * duration_scale
+        cumulative_km += leg_distances_km[index - 1]
+        key = (round(waypoints[index][0], 6), round(waypoints[index][1], 6))
+        pending_ids = ids_by_coord.get(key)
+        if pending_ids:
+            student_id = pending_ids.pop(0)
+            eta[student_id] = round(cumulative_min + served * BOARDING_DWELL_MIN, 1)
+            dist[student_id] = round(cumulative_km, 2)
+            served += 1
+
+    return eta, dist
+
+
 def build_route_waypoints(
     start: Coordinate,
     ordered_students: List[Student],

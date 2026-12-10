@@ -66,6 +66,12 @@ void main() {
       await tester.tap(find.byKey(const Key('parent_logout_button')));
       await tester.pumpAndSettle();
 
+      // Şoför girişi artık hazır dolu gelmiyor, plaka ve şifre elle girilir
+      await tester.enterText(
+        find.byKey(const Key('driver_plate_field')),
+        '27 S 1042',
+      );
+      await tester.enterText(find.byKey(const Key('driver_pin_field')), '1234');
       final driverSubmit = find.byKey(const Key('login_submit_button'));
       await tester.ensureVisible(driverSubmit);
       await tester.tap(driverSubmit);

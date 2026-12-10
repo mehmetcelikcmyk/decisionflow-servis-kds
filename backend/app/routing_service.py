@@ -1,6 +1,6 @@
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List, Tuple
 import httpx
 
@@ -11,6 +11,9 @@ class RouteResult:
     duration_min: float
     polyline: List[List[float]]
     provider: str
+    # Her ara noktaya kadar olan bacak sure ve mesafeleri. Durak bazli varis hesabinda kullanilir.
+    leg_durations_min: List[float] = field(default_factory=list)
+    leg_distances_km: List[float] = field(default_factory=list)
 
 
 def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -70,19 +73,28 @@ class OsrmRouteProvider(RouteProvider):
                 coords = route["geometry"]["coordinates"]
                 # GeoJSON [lng, lat] sirasini Flutter flutter_map icin [lat, lng] sirasina cevirir
                 polyline = [[round(pt[1], 6), round(pt[0], 6)] for pt in coords]
-                return RouteResult(distance_km, duration_min, polyline, "osrm")
+                legs = route.get("legs", [])
+                return RouteResult(
+                    distance_km,
+                    duration_min,
+                    polyline,
+                    "osrm",
+                    leg_durations_min=[round(leg["duration"] / 60.0, 2) for leg in legs],
+                    leg_distances_km=[round(leg["distance"] / 1000.0, 3) for leg in legs],
+                )
         except Exception:
             pass
 
         return self._fallback_route(waypoints)
 
     def _fallback_route(self, waypoints: List[Tuple[float, float]]) -> RouteResult:
-        total_km = 0.0
+        leg_km: List[float] = []
         for idx in range(len(waypoints) - 1):
             lat1, lng1 = waypoints[idx]
             lat2, lng2 = waypoints[idx + 1]
-            total_km += haversine_km(lat1, lng1, lat2, lng2) * self.ROAD_FACTOR
+            leg_km.append(haversine_km(lat1, lng1, lat2, lng2) * self.ROAD_FACTOR)
 
+        total_km = sum(leg_km)
         duration_min = (total_km / self.AVG_CITY_SPEED_KMH) * 60.0
         polyline = [[round(lat, 6), round(lng, 6)] for lat, lng in waypoints]
         return RouteResult(
@@ -90,4 +102,6 @@ class OsrmRouteProvider(RouteProvider):
             duration_min=round(duration_min, 1),
             polyline=polyline,
             provider="fallback_haversine",
+            leg_durations_min=[round(km / self.AVG_CITY_SPEED_KMH * 60.0, 2) for km in leg_km],
+            leg_distances_km=[round(km, 3) for km in leg_km],
         )

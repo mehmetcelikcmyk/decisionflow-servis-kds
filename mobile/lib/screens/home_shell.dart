@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/service_settings_sheet.dart';
 import 'attendance_screen.dart';
 import 'emergency_screen.dart';
 import 'map_integration_screen.dart';
@@ -216,7 +217,9 @@ class _HomeShellState extends State<HomeShell> {
                 key: const Key('driver_more_menu'),
                 icon: const Icon(Icons.more_vert_rounded),
                 onSelected: (value) {
-                  if (value == 'server') {
+                  if (value == 'settings') {
+                    showServiceSettingsSheet(context, widget.controller);
+                  } else if (value == 'server') {
                     _showBackendSettingsSheet();
                   } else if (value == 'logout') {
                     ctrl.logout();
@@ -224,12 +227,22 @@ class _HomeShellState extends State<HomeShell> {
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(
+                    value: 'settings',
+                    child: Row(
+                      children: [
+                        Icon(Icons.tune_rounded, size: 18),
+                        SizedBox(width: 10),
+                        Flexible(child: Text('Servis Ayarları')),
+                      ],
+                    ),
+                  ),
+                  PopupMenuItem(
                     value: 'server',
                     child: Row(
                       children: [
                         Icon(Icons.settings_ethernet_rounded, size: 18),
                         SizedBox(width: 10),
-                        Text('Sunucu Bağlantı Ayarı'),
+                        Flexible(child: Text('Sunucu Bağlantısı')),
                       ],
                     ),
                   ),
@@ -244,7 +257,7 @@ class _HomeShellState extends State<HomeShell> {
                         ),
                         SizedBox(width: 10),
                         Text(
-                          'Çıkış Yap / Rol Değiştir',
+                          'Çıkış Yap',
                           style: TextStyle(color: AppTheme.emergencyRed),
                         ),
                       ],
