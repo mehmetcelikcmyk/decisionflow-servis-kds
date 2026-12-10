@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../models/kds_models.dart';
 import '../services/kds_api_service.dart';
@@ -634,6 +635,40 @@ class KdsController extends ChangeNotifier {
     parentTabIndex = 0;
     notifyListeners();
     return null;
+  }
+
+  /// Telefonun gercek GPS sensorunden konumu alir, servis aracini o noktaya
+  /// tasir ve rotayi yeni baslangic noktasina gore gunceller.
+  Future<String?> updateBusLocationFromGps() async {
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        return 'Konum servisi kapalı. Telefon ayarlarından konumu açın.';
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return 'Konum izni verilmedi.';
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+
+      busLocation = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
+      notifyListeners();
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+      return null;
+    } catch (_) {
+      return 'Konum alınamadı. Mevcut servis konumu korunuyor.';
+    }
   }
 
   void logout() {

@@ -107,6 +107,29 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
     _moveCamera(ServiceMapView.defaultGaziantepCenter, 13.0);
   }
 
+  Future<void> _useDeviceGpsLocation() async {
+    final err = await widget.controller.updateBusLocationFromGps();
+    if (!mounted) return;
+    if (err == null) {
+      final bus = widget.controller.busLocation;
+      _moveCamera(LatLng(bus.lat, bus.lng), 14.5);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text('Mevcut GPS konumu alındı, rota güncellendi.'),
+        ),
+      );
+    } else {
+      _recenterMap();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          content: Text(err),
+        ),
+      );
+    }
+  }
+
   void _focusNextStop() {
     final ctrl = widget.controller;
     final emergency = ctrl.activeEmergencyHospital;
@@ -960,9 +983,9 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                           _MapActionButton(
                             buttonKey: const Key('map_recenter_button'),
                             icon: Icons.my_location_rounded,
-                            tooltip: 'Gaziantep Merkeze Odakla',
+                            tooltip: 'Mevcut Konumumu Al',
                             foregroundColor: AppTheme.primaryBlue,
-                            onPressed: _recenterMap,
+                            onPressed: _useDeviceGpsLocation,
                           ),
                         ],
                       ),
