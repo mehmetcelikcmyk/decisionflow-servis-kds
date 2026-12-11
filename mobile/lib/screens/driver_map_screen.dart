@@ -854,30 +854,14 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
             ),
           ),
 
-        // Ana Harita Alanı
+        // Ana Harita Alanı (Kenardan kenara tam ekran Google Haritalar görünümü)
         Expanded(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border.all(
-                    color: _isObstacleMode
-                        ? AppTheme.warningAmber
-                        : (isEmergency
-                            ? AppTheme.emergencyRed
-                            : AppTheme.cardBorder),
-                    width: _isObstacleMode || isEmergency ? 2 : 1,
-                  ),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Stack(
-                  children: [
-                    // 1. Temiz, dışarıdan veri alan OSM Harita Bileşeni
-                    Positioned.fill(
-                      child: ServiceMapView(
-                        busLocation: ctrl.busLocation,
+          child: Stack(
+            children: [
+              // 1. Temiz, dışarıdan veri alan Harita Bileşeni
+              Positioned.fill(
+                child: ServiceMapView(
+                  busLocation: ctrl.busLocation,
                         driverPlate: ctrl.driverProfile.plate,
                         school: ctrl.school,
                         students: ctrl.students,
@@ -1002,10 +986,7 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                           onClose: _clearSelection,
                         ),
                       ),
-                  ],
-                ),
-              ),
-            ),
+            ],
           ),
         ),
 

@@ -240,6 +240,9 @@ class AttendanceScreen extends StatelessWidget {
                         final res = await controller
                             .applyAttendanceAndOptimizeRoute();
                         if (!context.mounted) return;
+                        if (res != null && !controller.isTripCancelled) {
+                          controller.setTabIndex(0);
+                        }
                         if (controller.isTripCancelled) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(

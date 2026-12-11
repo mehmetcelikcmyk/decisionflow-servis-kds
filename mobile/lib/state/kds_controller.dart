@@ -655,12 +655,13 @@ class KdsController extends ChangeNotifier {
         return 'Konum izni verilmedi.';
       }
 
-      final pos = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
-          timeLimit: Duration(seconds: 8),
-        ),
-      );
+      final pos = await Geolocator.getLastKnownPosition() ??
+          await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.medium,
+              timeLimit: Duration(seconds: 10),
+            ),
+          );
 
       busLocation = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
       notifyListeners();
