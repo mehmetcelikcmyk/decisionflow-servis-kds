@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
 
 import '../models/kds_models.dart';
+import '../services/phone_dialer_service.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/date_strip.dart';
+import '../widgets/map_stop_picker_sheet.dart';
 import '../widgets/student_management_sheet.dart';
 
-/// 2. Sekme: Öğrenci Yoklama, Öğrenci Ekle/Çıkar ve Dinamik Rota Güncelleme Ekranı.
-///
-/// Şoför gelmeyecek öğrencileri anahtardan kapatabilir, yeni öğrenci ekleyebilir
-/// veya öğrenciyi listeden çıkarabilir. Tüm öğrenciler gelmeyecekse sefer iptal edilir.
 class AttendanceScreen extends StatelessWidget {
   const AttendanceScreen({super.key, required this.controller});
 
@@ -23,9 +21,7 @@ class AttendanceScreen extends StatelessWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Öğrenciyi Çıkar'),
-        content: Text(
-          '${student.name} (${student.stopName}) servis listesinden çıkarılıp rota yeniden hesaplansın mı?',
-        ),
+        content: Text('${student.name} servisten çıkarılsın mı?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -53,41 +49,79 @@ class AttendanceScreen extends StatelessWidget {
     final route = controller.activeRoute;
     final filtered = controller.filteredStudents;
     final willCancelTrip = controller.attendingCount == 0;
+    final skippedCount = route?.skippedStudentIds.length ?? 0;
 
     return Column(
       children: [
-        // Tek satırlık tarihe dayalı yoklama takvim şeridi
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
           child: AttendanceDateStrip(controller: controller),
         ),
-
-        // Güzergah Özeti / Sefer İptal Bandı
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 6, 16, 8),
-          child: _RouteSummaryBanner(
-            route: route,
-            schoolName: controller.school.name,
-            dateLabel:
-                '${KdsController.formatWeekdayLabel(controller.selectedDate)} (${KdsController.formatShortTurkishDate(controller.selectedDate)})',
-            attendingCount: controller.attendingCount,
-            totalCount: controller.students.length,
-            busCapacity: controller.busCapacity,
-            isTripCancelled: controller.isTripCancelled,
-            hasPendingChanges: controller.hasPendingAttendanceChanges,
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+          child: Container(
+            key: const Key('savings_banner'),
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
+            decoration: BoxDecoration(
+              color: willCancelTrip
+                  ? const Color(0xFFFFF5F5)
+                  : (skippedCount > 0
+                      ? const Color(0xFFECFDF5)
+                      : Colors.white),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: willCancelTrip
+                    ? AppTheme.emergencyRed.withValues(alpha: 0.35)
+                    : (skippedCount > 0
+                        ? const Color(0xFFA7F3D0)
+                        : AppTheme.cardBorder),
+              ),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  willCancelTrip
+                      ? Icons.cancel_outlined
+                      : (skippedCount > 0
+                          ? Icons.bolt_rounded
+                          : Icons.directions_bus_outlined),
+                  size: 20,
+                  color: willCancelTrip
+                      ? AppTheme.emergencyRed
+                      : (skippedCount > 0
+                          ? AppTheme.savingsGreen
+                          : AppTheme.primaryBlue),
+                ),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    willCancelTrip
+                        ? 'Aktif öğrenci kalmadı • Sefer iptal edilecek'
+                        : (skippedCount > 0 && route != null
+                            ? '$skippedCount durak atlandı • ${route.savedDurationMin.toStringAsFixed(1)} dk • ${route.savedFuelLiters.toStringAsFixed(2)} L tasarruf'
+                            : '${controller.attendingCount} binici • Kapasite ${controller.students.length}/${controller.busCapacity}'),
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: willCancelTrip
+                          ? AppTheme.emergencyRedDark
+                          : AppTheme.textPrimary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
-
-        // Arama, + Öğrenci Ekle ve özet çipleri
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
           child: Row(
             children: [
               Expanded(
                 child: TextField(
                   onChanged: controller.setAttendanceSearch,
                   decoration: InputDecoration(
-                    hintText: 'Öğrenci veya durak ara...',
+                    hintText: 'Öğrenci veya durak ara',
                     prefixIcon: const Icon(Icons.search_rounded, size: 20),
                     filled: true,
                     fillColor: Colors.white,
@@ -113,46 +147,24 @@ class AttendanceScreen extends StatelessWidget {
                 onPressed: () => showAddStudentSheet(context, controller),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size(0, 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
                 ),
                 icon: const Icon(Icons.person_add_alt_1_rounded, size: 17),
-                label: const Text(
-                  'Ekle',
-                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
-                ),
-              ),
-              const SizedBox(width: 6),
-              _CountPill(
-                label: 'Geliyor',
-                count: controller.attendingCount,
-                color: AppTheme.savingsGreen,
+                label: const Text('Öğrenci Ata'),
               ),
             ],
           ),
         ),
-
-        // Öğrenci listesi
         Expanded(
           child: filtered.isEmpty
               ? Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Listede gösterilecek öğrenci yok.',
-                        style: TextStyle(color: AppTheme.textSecondary),
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: () =>
-                            showAddStudentSheet(context, controller),
-                        icon: const Icon(Icons.person_add_alt_1_rounded),
-                        label: const Text('Yeni Öğrenci Ekle'),
-                      ),
-                    ],
+                  child: OutlinedButton.icon(
+                    onPressed: () => showAddStudentSheet(context, controller),
+                    icon: const Icon(Icons.person_add_alt_1_rounded),
+                    label: const Text('Öğrenci Ata'),
                   ),
                 )
               : ListView.separated(
@@ -167,11 +179,20 @@ class AttendanceScreen extends StatelessWidget {
                       student.id,
                       controller.selectedDate,
                     );
-                    return _StudentAttendanceCard(
+                    final etaMin = controller.getEtaMinutesForStudent(
+                      student.id,
+                    );
+                    return _CleanStudentCard(
                       student: student,
                       dayStatus: dayStatus,
                       showBoardingButton: controller.isSelectedDateToday,
                       stopOrder: stopOrder >= 0 ? stopOrder + 1 : null,
+                      etaMin: etaMin,
+                      onCallParent: () => PhoneDialerService.openDialer(
+                        context,
+                        student.parentPhone,
+                        label: student.name,
+                      ),
                       onChanged: (value) => controller.toggleStudentAttendance(
                         student.id,
                         value,
@@ -179,113 +200,70 @@ class AttendanceScreen extends StatelessWidget {
                       ),
                       onToggleBoarded: () =>
                           controller.toggleStudentBoarded(student.id),
+                      onEditStop: () async {
+                        final picked = await showMapStopPickerSheet(
+                          context: context,
+                          controller: controller,
+                          initialStopName: student.stopName,
+                          initialLat: student.lat,
+                          initialLng: student.lng,
+                        );
+                        if (picked != null) {
+                          await controller.updateStudentStopLocation(
+                            studentId: student.id,
+                            stopName: picked.stopName,
+                            lat: picked.lat,
+                            lng: picked.lng,
+                          );
+                        }
+                      },
                       onRemove: () => _confirmRemoveStudent(context, student),
                     );
                   },
                 ),
         ),
-
-        // Alt sabit "Rotayı Güncelle" / "Seferi İptal Et" aksiyon alanı
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
           decoration: const BoxDecoration(
             color: Colors.white,
             border: Border(top: BorderSide(color: AppTheme.cardBorder)),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (controller.hasPendingAttendanceChanges)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Row(
-                    children: [
-                      Icon(
-                        willCancelTrip
-                            ? Icons.cancel_outlined
-                            : Icons.info_outline_rounded,
-                        size: 16,
-                        color: willCancelTrip
-                            ? AppTheme.emergencyRed
-                            : AppTheme.warningAmber,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          willCancelTrip
-                              ? 'Tüm öğrenciler gelmeyecek işaretlendi. Onaylandığında sefer iptal edilir.'
-                              : 'Yoklamada değişiklik yapıldı. Daha kısa yeni güzergah için rotayı güncelleyin.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: willCancelTrip
-                                ? AppTheme.emergencyRed
-                                : AppTheme.warningAmber,
-                          ),
-                        ),
-                      ),
-                    ],
+          child: FilledButton.icon(
+            key: const Key('update_route_button'),
+            style: willCancelTrip
+                ? FilledButton.styleFrom(backgroundColor: AppTheme.emergencyRed)
+                : null,
+            onPressed: controller.isUpdatingRoute
+                ? null
+                : () async {
+                    final res =
+                        await controller.applyAttendanceAndOptimizeRoute();
+                    if (!context.mounted) return;
+                    if (res != null && !controller.isTripCancelled) {
+                      controller.setTabIndex(0);
+                    }
+                  },
+            icon: controller.isUpdatingRoute
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : Icon(
+                    willCancelTrip
+                        ? Icons.cancel_rounded
+                        : Icons.alt_route_rounded,
                   ),
-                ),
-              FilledButton.icon(
-                key: const Key('update_route_button'),
-                style: willCancelTrip
-                    ? FilledButton.styleFrom(
-                        backgroundColor: AppTheme.emergencyRed,
-                      )
-                    : null,
-                onPressed: controller.isUpdatingRoute
-                    ? null
-                    : () async {
-                        final res = await controller
-                            .applyAttendanceAndOptimizeRoute();
-                        if (!context.mounted) return;
-                        if (res != null && !controller.isTripCancelled) {
-                          controller.setTabIndex(0);
-                        }
-                        if (controller.isTripCancelled) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              behavior: SnackBarBehavior.floating,
-                              backgroundColor: AppTheme.emergencyRed,
-                              content: Text(
-                                'Sefer iptal edildi: Gelecek öğrenci kalmadığı için veli ve okula bildirildi.',
-                              ),
-                            ),
-                          );
-                        } else if (res != null) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              behavior: SnackBarBehavior.floating,
-                              backgroundColor: AppTheme.savingsGreen,
-                              content: Text(res.summaryText),
-                            ),
-                          );
-                        }
-                      },
-                icon: controller.isUpdatingRoute
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        willCancelTrip
-                            ? Icons.cancel_rounded
-                            : Icons.alt_route_rounded,
-                      ),
-                label: Text(
-                  controller.isUpdatingRoute
-                      ? 'Rota Hesaplanıyor...'
-                      : (willCancelTrip
-                          ? 'Seferi İptal Et (0 Öğrenci)'
-                          : 'Rotayı Güncelle (${controller.attendingCount} Öğrenci)'),
-                ),
-              ),
-            ],
+            label: Text(
+              controller.isUpdatingRoute
+                  ? 'Hesaplanıyor'
+                  : (willCancelTrip
+                      ? 'Seferi İptal Et'
+                      : 'Rotayı Optimize Et ve Haritada Göster'),
+            ),
           ),
         ),
       ],
@@ -293,141 +271,17 @@ class AttendanceScreen extends StatelessWidget {
   }
 }
 
-class _RouteSummaryBanner extends StatelessWidget {
-  const _RouteSummaryBanner({
-    required this.route,
-    required this.schoolName,
-    required this.dateLabel,
-    required this.attendingCount,
-    required this.totalCount,
-    required this.busCapacity,
-    required this.isTripCancelled,
-    required this.hasPendingChanges,
-  });
-
-  final OptimizeRouteResult? route;
-  final String schoolName;
-  final String dateLabel;
-  final int attendingCount;
-  final int totalCount;
-  final int busCapacity;
-  final bool isTripCancelled;
-  final bool hasPendingChanges;
-
-  @override
-  Widget build(BuildContext context) {
-    final skippedCount = route?.skippedStudentIds.length ?? 0;
-    final accent = isTripCancelled ? AppTheme.emergencyRed : AppTheme.primaryBlue;
-
-    return Container(
-      key: const Key('savings_banner'),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: accent.withValues(alpha: 0.09),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: accent.withValues(alpha: 0.35)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                isTripCancelled
-                    ? Icons.cancel_rounded
-                    : Icons.directions_bus_filled_rounded,
-                color: accent,
-                size: 22,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  isTripCancelled
-                      ? '$dateLabel • SEFER İPTAL EDİLDİ'
-                      : '$dateLabel • $schoolName',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
-                    color: accent,
-                  ),
-                ),
-              ),
-              if (hasPendingChanges)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppTheme.warningAmber,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Text(
-                    'Güncelleme Bekliyor',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            isTripCancelled
-                ? 'Gelecek öğrenci olmadığı için bu tarihteki servis seferi iptal edildi.'
-                : (route?.summaryText ??
-                    '$attendingCount/$totalCount öğrenci aktif güzergahta.'),
-            style: const TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.textPrimary,
-            ),
-          ),
-          if (!isTripCancelled) ...[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                if (route != null)
-                  _MetricBadge(
-                    icon: Icons.route_rounded,
-                    text:
-                        '${route!.totalDistanceKm.toStringAsFixed(1)} km • ${route!.totalDurationMin.toStringAsFixed(1)} dk',
-                    color: AppTheme.primaryBlue,
-                  ),
-                _MetricBadge(
-                  icon: Icons.event_seat_rounded,
-                  text: 'Kapasite: $totalCount/$busCapacity kişi',
-                  color: AppTheme.savingsGreen,
-                ),
-                if (skippedCount > 0)
-                  _MetricBadge(
-                    icon: Icons.remove_circle_outline_rounded,
-                    text: '$skippedCount durak çıkarıldı',
-                    color: AppTheme.warningAmber,
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class _StudentAttendanceCard extends StatelessWidget {
-  const _StudentAttendanceCard({
+class _CleanStudentCard extends StatelessWidget {
+  const _CleanStudentCard({
     required this.student,
     required this.dayStatus,
     required this.showBoardingButton,
     required this.stopOrder,
+    required this.etaMin,
+    required this.onCallParent,
     required this.onChanged,
     required this.onToggleBoarded,
+    required this.onEditStop,
     required this.onRemove,
   });
 
@@ -435,103 +289,53 @@ class _StudentAttendanceCard extends StatelessWidget {
   final StudentDayStatus dayStatus;
   final bool showBoardingButton;
   final int? stopOrder;
+  final double etaMin;
+  final VoidCallback onCallParent;
   final ValueChanged<bool> onChanged;
   final VoidCallback onToggleBoarded;
+  final VoidCallback onEditStop;
   final VoidCallback onRemove;
-
-  void _showHealthDialog(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            const Icon(
-              Icons.medical_information_rounded,
-              color: AppTheme.emergencyRed,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                student.name,
-                style: const TextStyle(fontSize: 17),
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Kan Grubu: ${student.bloodType}'),
-            const SizedBox(height: 6),
-            Text(
-              'Durum / Alerji: ${student.healthTags.isEmpty ? "Yok" : student.healthTags.join(", ")}',
-            ),
-            if (student.healthNote.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text('Acil İlaç / Not: ${student.healthNote}'),
-            ],
-            if (student.emergencyContactPhone.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text('2. Acil Telefon: ${student.emergencyContactPhone}'),
-            ],
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Tamam'),
-          ),
-        ],
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
-    final attending = dayStatus.attending;
-    final boarded = dayStatus.boarded && showBoardingButton;
+    final isAttending = dayStatus.attending;
+    final isBoarded = isAttending && dayStatus.boarded && showBoardingButton;
 
     return Card(
-      color: attending ? Colors.white : const Color(0xFFF8FAFC),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: student.hasHealthAlert ? () => _showHealthDialog(context) : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 38,
-                height: 38,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: attending
-                      ? (boarded
-                          ? AppTheme.savingsGreen.withValues(alpha: 0.14)
-                          : AppTheme.primaryBlue.withValues(alpha: 0.12))
-                      : AppTheme.oldRouteGrey.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: boarded && attending
-                    ? const Icon(
-                        Icons.check_rounded,
-                        color: AppTheme.savingsGreen,
-                        size: 20,
-                      )
-                    : Text(
-                        attending && stopOrder != null ? '#$stopOrder' : 'ATLA',
-                        style: TextStyle(
-                          fontSize: attending ? 13 : 10,
-                          fontWeight: FontWeight.w800,
-                          color: attending
-                              ? AppTheme.primaryBlue
-                              : AppTheme.textSecondary,
-                        ),
-                      ),
+      color: isAttending ? Colors.white : const Color(0xFFF8FAFC),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Container(
+              width: 30,
+              height: 30,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: !isAttending
+                    ? const Color(0xFFFEF3C7)
+                    : (isBoarded
+                        ? const Color(0xFFDCFCE7)
+                        : const Color(0xFFE8F0FE)),
               ),
-              const SizedBox(width: 12),
-              Expanded(
+              child: Text(
+                !isAttending ? '—' : '${stopOrder ?? "•"}',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  color: !isAttending
+                      ? const Color(0xFFB45309)
+                      : (isBoarded
+                          ? const Color(0xFF166534)
+                          : AppTheme.primaryBlue),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: InkWell(
+                onLongPress: onRemove,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -543,194 +347,146 @@ class _StudentAttendanceCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: attending
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                              color: isAttending
                                   ? AppTheme.textPrimary
                                   : AppTheme.textSecondary,
-                              decoration: attending
+                              decoration: isAttending
                                   ? null
                                   : TextDecoration.lineThrough,
                             ),
                           ),
                         ),
                         if (student.hasHealthAlert) ...[
-                          const SizedBox(width: 6),
-                          const Tooltip(
-                            message: 'Sağlık / Alerji bilgisi için dokunun',
-                            child: Icon(
-                              Icons.medical_information_rounded,
-                              size: 16,
-                              color: AppTheme.emergencyRed,
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFFEE2E2),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              student.healthTags.isNotEmpty
+                                  ? student.healthTags.first
+                                  : student.bloodType,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF991B1B),
+                              ),
                             ),
                           ),
                         ],
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.location_on_outlined,
-                          size: 14,
-                          color: AppTheme.textSecondary,
-                        ),
-                        const SizedBox(width: 3),
-                        Expanded(
-                          child: Text(
-                            student.stopName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12.5,
-                              color: AppTheme.textSecondary,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (!attending) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Gelmeyecek • ${dayStatus.absenceScope}',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.warningAmber,
-                        ),
+                    Text(
+                      !isAttending
+                          ? 'Gelmeyecek • ${dayStatus.absenceScope}'
+                          : (isBoarded
+                              ? '${student.stopName} • ${dayStatus.boardedTime ?? "Bindi"}'
+                              : '${student.stopName}${etaMin > 0 ? " • ${etaMin.toStringAsFixed(0)} dk" : ""}'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight:
+                            !isAttending ? FontWeight.w700 : FontWeight.w500,
+                        color: !isAttending
+                            ? const Color(0xFFB45309)
+                            : AppTheme.textSecondary,
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),
-              if (attending && showBoardingButton) ...[
-                const SizedBox(width: 6),
-                InkWell(
-                  key: Key('student_boarded_${student.id}'),
-                  borderRadius: BorderRadius.circular(10),
-                  onTap: onToggleBoarded,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 6,
+            ),
+            IconButton(
+              key: Key('call_parent_${student.id}'),
+              onPressed: onCallParent,
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Veli Ara',
+              icon: const Icon(
+                Icons.phone_rounded,
+                size: 19,
+                color: AppTheme.savingsGreen,
+              ),
+            ),
+            if (isAttending && showBoardingButton)
+              InkWell(
+                key: Key('student_boarded_${student.id}'),
+                onTap: onToggleBoarded,
+                borderRadius: BorderRadius.circular(10),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isBoarded
+                        ? const Color(0xFFDCFCE7)
+                        : AppTheme.scaffoldBg,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: isBoarded
+                          ? const Color(0xFF86EFAC)
+                          : AppTheme.cardBorder,
                     ),
-                    decoration: BoxDecoration(
-                      color: boarded
-                          ? AppTheme.savingsGreen
-                          : AppTheme.scaffoldBg,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: boarded
-                            ? AppTheme.savingsGreen
-                            : AppTheme.cardBorder,
-                      ),
-                    ),
-                    child: Text(
-                      boarded ? 'Bindi ✓' : 'Bindi',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: boarded
-                            ? Colors.white
-                            : AppTheme.textPrimary,
-                      ),
+                  ),
+                  child: Text(
+                    isBoarded ? 'Serviste' : 'Bindi',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w800,
+                      color: isBoarded
+                          ? const Color(0xFF166534)
+                          : AppTheme.textPrimary,
                     ),
                   ),
                 ),
-              ],
-              const SizedBox(width: 4),
-              Switch(
-                key: Key('student_switch_${student.id}'),
-                value: attending,
-                activeThumbColor: AppTheme.savingsGreen,
-                onChanged: onChanged,
               ),
-              IconButton(
-                key: Key('remove_student_${student.id}'),
-                tooltip: 'Öğrenciyi Listeden Çıkar',
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                icon: const Icon(
-                  Icons.delete_outline_rounded,
-                  size: 19,
-                  color: AppTheme.textSecondary,
-                ),
-                onPressed: onRemove,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _CountPill extends StatelessWidget {
-  const _CountPill({
-    required this.label,
-    required this.count,
-    required this.color,
-  });
-
-  final String label;
-  final int count;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Text(
-        '$label: $count',
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w800,
-          color: color,
-        ),
-      ),
-    );
-  }
-}
-
-class _MetricBadge extends StatelessWidget {
-  const _MetricBadge({
-    required this.icon,
-    required this.text,
-    required this.color,
-  });
-
-  final IconData icon;
-  final String text;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: color.withValues(alpha: 0.25)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 14, color: color),
-          const SizedBox(width: 4),
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: color,
+            const SizedBox(width: 4),
+            Switch(
+              key: Key('attendance_switch_${student.id}'),
+              value: isAttending,
+              activeThumbColor: AppTheme.primaryBlue,
+              onChanged: onChanged,
             ),
-          ),
-        ],
+            PopupMenuButton<String>(
+              key: Key('student_menu_${student.id}'),
+              padding: EdgeInsets.zero,
+              icon: const Icon(
+                Icons.more_vert_rounded,
+                size: 19,
+                color: AppTheme.textSecondary,
+              ),
+              onSelected: (val) {
+                if (val == 'stop') {
+                  onEditStop();
+                } else if (val == 'remove') {
+                  onRemove();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'stop',
+                  child: Text('Durağı Haritada Güncelle'),
+                ),
+                PopupMenuItem(
+                  value: 'remove',
+                  child: Text(
+                    'Servisten Çıkar',
+                    style: TextStyle(color: AppTheme.emergencyRed),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

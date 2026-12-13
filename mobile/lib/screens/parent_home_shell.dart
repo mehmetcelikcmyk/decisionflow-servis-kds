@@ -1,25 +1,29 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../models/kds_models.dart';
+import '../services/phone_dialer_service.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/date_strip.dart';
+import '../widgets/map_stop_picker_sheet.dart';
+import '../widgets/service_map_view.dart';
 
-/// Veli / Öğrenci Tarafı Sade 3 Sekmeli Arayüz.
-///
-/// 1. Servis Takip -> Canlı servis konumu, 3 adımlı yolculuk durumu ve
-///                    "Bugün Gelmeyecek / Sabah-Tüm Gün / Ne Zaman Dönecek?"
-/// 2. Bildirimler  -> Sadece veliye gelen otomatik uyarılar
-/// 3. İletişim     -> Şoför & okul iletişim, Sağlık & Alerji Kartı ve çıkış
 class ParentHomeShell extends StatelessWidget {
-  const ParentHomeShell({super.key, required this.controller});
+  const ParentHomeShell({
+    super.key,
+    required this.controller,
+    this.tileProvider,
+  });
 
   final KdsController controller;
+  final TileProvider? tileProvider;
 
   static const _titles = [
-    'Servis Takip',
-    'Bildirimlerim',
-    'İletişim & Bilgiler',
+    'Canlı Takip',
+    'Bildirimler',
+    'Profil ve Sağlık',
   ];
 
   @override
@@ -34,60 +38,32 @@ class ParentHomeShell extends StatelessWidget {
           );
         }
 
+        final isMapTab = controller.parentTabIndex == 0;
         final pages = [
-          _ParentTrackingTab(controller: controller, student: student),
+          _ParentLiveMapTab(
+            controller: controller,
+            student: student,
+            tileProvider: tileProvider,
+          ),
           _ParentNotificationsTab(controller: controller),
-          _ParentContactTab(controller: controller, student: student),
+          _ParentProfileTab(controller: controller, student: student),
         ];
 
         return Scaffold(
-          appBar: AppBar(
-            title: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Image.asset(
-                    'assets/app_logo.png',
-                    width: 34,
-                    height: 34,
-                    fit: BoxFit.cover,
-                  ),
+          appBar: isMapTab
+              ? null
+              : AppBar(
+                  title: Text(_titles[controller.parentTabIndex]),
+                  actions: [
+                    IconButton(
+                      tooltip: 'Çıkış Yap',
+                      icon: const Icon(Icons.logout_rounded),
+                      onPressed: controller.logout,
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _titles[controller.parentTabIndex],
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        '${student.name} • No: ${student.studentCode}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppTheme.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              IconButton(
-                key: const Key('parent_logout_button'),
-                tooltip: 'Çıkış Yap / Hesap Değiştir',
-                icon: const Icon(Icons.logout_rounded),
-                onPressed: controller.logout,
-              ),
-            ],
-          ),
           body: IndexedStack(
+            sizing: StackFit.expand,
             index: controller.parentTabIndex,
             children: pages,
           ),
@@ -98,7 +74,7 @@ class ParentHomeShell extends StatelessWidget {
               const NavigationDestination(
                 icon: Icon(Icons.location_on_outlined),
                 selectedIcon: Icon(Icons.location_on_rounded),
-                label: 'Servis Takip',
+                label: 'Takip',
               ),
               NavigationDestination(
                 icon: Badge(
@@ -113,9 +89,9 @@ class ParentHomeShell extends StatelessWidget {
                 label: 'Bildirimler',
               ),
               const NavigationDestination(
-                icon: Icon(Icons.call_outlined),
-                selectedIcon: Icon(Icons.call_rounded),
-                label: 'İletişim',
+                icon: Icon(Icons.person_outline_rounded),
+                selectedIcon: Icon(Icons.person_rounded),
+                label: 'Profil',
               ),
             ],
           ),
@@ -125,588 +101,374 @@ class ParentHomeShell extends StatelessWidget {
   }
 }
 
-class _ParentTrackingTab extends StatelessWidget {
-  const _ParentTrackingTab({
+class _ParentLiveMapTab extends StatefulWidget {
+  const _ParentLiveMapTab({
     required this.controller,
     required this.student,
+    this.tileProvider,
   });
 
   final KdsController controller;
   final StudentModel student;
+  final TileProvider? tileProvider;
 
+  @override
+  State<_ParentLiveMapTab> createState() => _ParentLiveMapTabState();
+}
+
+class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
+  final MapController _mapController = MapController();
   static const _scopeOptions = ['Sadece Sabah', 'Tüm Gün'];
+
+  void _focusBusAndHome() {
+    final bus = widget.controller.busLocation;
+    final st = widget.student;
+    try {
+      _mapController.move(
+        LatLng((bus.lat + st.lat) / 2.0, (bus.lng + st.lng) / 2.0),
+        13.5,
+      );
+    } catch (_) {}
+  }
 
   @override
   Widget build(BuildContext context) {
-    final eta = controller.estimatedPickupMinutesForLoggedInStudent;
-    final stopsAway = controller.stopsAwayForLoggedInStudent;
-    final etaClock = controller.estimatedPickupClockForLoggedInStudent;
-    final emergencyHospital = controller.activeEmergencyHospital;
-    final dayStatus =
-        controller.getStudentDayStatus(student.id, controller.selectedDate);
-    final selectedDateText =
-        '${KdsController.formatWeekdayLabel(controller.selectedDate)} (${KdsController.formatShortTurkishDate(controller.selectedDate)})';
+    final ctrl = widget.controller;
+    final student = widget.student;
+    final eta = ctrl.estimatedPickupMinutesForLoggedInStudent;
+    final stopsAway = ctrl.stopsAwayForLoggedInStudent;
+    final etaClock = ctrl.estimatedPickupClockForLoggedInStudent;
+    final emergencyHospital = ctrl.activeEmergencyHospital;
+    final dayStatus = ctrl.getStudentDayStatus(student.id, ctrl.selectedDate);
 
-    final String statusText;
-    final Color statusColor;
-    if (controller.isTripCancelled && controller.isSelectedDateToday) {
-      statusText = 'Bugün Sefer İptal Edildi (Gelecek öğrenci yok)';
-      statusColor = AppTheme.emergencyRed;
+    final isEmergency = emergencyHospital != null;
+    final activePolyline = isEmergency
+        ? emergencyHospital.polyline
+        : (ctrl.activeRoute?.polyline ?? const <List<double>>[]);
+
+    final String headline;
+    final String subline;
+    final Color accent;
+
+    if (isEmergency) {
+      headline = emergencyHospital.name;
+      subline =
+          'Acil yönlendirme • ${emergencyHospital.etaMin.toStringAsFixed(1)} dk';
+      accent = AppTheme.emergencyRed;
+    } else if (ctrl.isTripCancelled && ctrl.isSelectedDateToday) {
+      headline = 'Sefer İptal Edildi';
+      subline = 'Bugün aktif öğrenci bulunmuyor';
+      accent = AppTheme.emergencyRed;
     } else if (!dayStatus.attending) {
-      statusText = '$selectedDateText • Durak atlandı (${dayStatus.absenceScope})';
-      statusColor = AppTheme.warningAmber;
-    } else if (dayStatus.boarded && controller.isSelectedDateToday) {
-      statusText = 'Öğrenciniz servise bindi (${dayStatus.boardedTime ?? ''})';
-      statusColor = AppTheme.savingsGreen;
-    } else if (controller.isSelectedDateToday) {
-      final stopLabel =
-          stopsAway <= 1 ? 'Sıradaki durak!' : '$stopsAway durak sonra';
-      statusText = controller.isTripStarted
-          ? '$stopLabel • Tahmini ~${eta.toStringAsFixed(0)} dk ($etaClock)'
-          : 'Planlanan: $stopLabel • ~${eta.toStringAsFixed(0)} dk ($etaClock)';
-      statusColor =
-          controller.isTripStarted ? AppTheme.savingsGreen : AppTheme.primaryBlue;
+      headline = 'Servis Kullanılmayacak';
+      subline = '${dayStatus.absenceScope} izinli • Durak atlandı';
+      accent = AppTheme.warningAmber;
+    } else if (dayStatus.boarded && ctrl.isSelectedDateToday) {
+      headline = 'Öğrenciniz Serviste';
+      subline = '${student.stopName} • ${dayStatus.boardedTime ?? "Bindi"}';
+      accent = AppTheme.savingsGreen;
+    } else if (ctrl.isSelectedDateToday) {
+      headline =
+          '${eta.toStringAsFixed(0)} dakika • ${stopsAway <= 1 ? "Sıradaki durak" : "$stopsAway durak kaldı"}';
+      subline = '${student.stopName} • Tahmini $etaClock';
+      accent = ctrl.isTripStarted ? AppTheme.savingsGreen : AppTheme.primaryBlue;
     } else {
-      statusText = '$selectedDateText • Servisi kullanacak';
-      statusColor = AppTheme.savingsGreen;
+      headline = 'Servis Planlandı';
+      subline =
+          '${KdsController.formatWeekdayLabel(ctrl.selectedDate)} • ${student.stopName}';
+      accent = AppTheme.primaryBlue;
     }
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Acil durum varsa net kırmızı uyarı
-          if (emergencyHospital != null) ...[
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFF5F5),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: AppTheme.emergencyRed.withValues(alpha: 0.5),
-                  width: 1.5,
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.emergency_rounded,
-                    color: AppTheme.emergencyRed,
-                    size: 24,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Acil Durum Bilgilendirmesi',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: AppTheme.emergencyRedDark,
-                            fontSize: 14,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Servis aracı ${emergencyHospital.name} yönüne yönlendirildi '
-                          '(Tahmini varış ${emergencyHospital.etaMin.toStringAsFixed(1)} dk).',
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: AppTheme.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-          ],
+    final liveGpsBadge = ctrl.lastGpsUpdatedAt != null
+        ? 'Canlı GPS ${ctrl.lastGpsUpdatedAt}'
+        : (ctrl.isTripStarted ? 'Servis Yolda' : 'Hazır');
 
-          // Sade Canlı Servis Konumu ve 3 Adımlı Yolculuk Kartı
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Container(
-                  height: 195,
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        AppTheme.primaryBlue.withValues(alpha: 0.12),
-                        const Color(0xFFE3F2FD),
-                      ],
-                    ),
-                  ),
-                  child: Stack(
-                    children: [
-                      Positioned(
-                        top: 12,
-                        left: 12,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 6,
+    return SizedBox.expand(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. TAM EKRAN GERCEK SERVIS HARITASI
+          Positioned.fill(
+          child: ServiceMapView(
+            busLocation: ctrl.busLocation,
+            driverPlate: ctrl.driverProfile.plate,
+            school: ctrl.school,
+            students: [student],
+            orderedStopIds: dayStatus.attending ? [student.id] : const [],
+            skippedStudentIds: dayStatus.attending ? const {} : {student.id},
+            boardedStudentIds: dayStatus.boarded ? {student.id} : const {},
+            hospitals: isEmergency ? ctrl.hospitals : const [],
+            showHospitals: isEmergency,
+            activePolyline: activePolyline,
+            routeMode:
+                isEmergency ? MapRouteMode.emergency : MapRouteMode.normal,
+            nextPendingStudentId: student.id,
+            recommendedHospitalId: emergencyHospital?.hospitalId,
+            deviceGpsLocation: ctrl.deviceGpsLocation,
+            deviceGpsAccuracyMeters: ctrl.deviceGpsAccuracyMeters,
+            mapController: _mapController,
+            tileProvider: widget.tileProvider,
+            initialCenter: LatLng(
+              (ctrl.busLocation.lat + student.lat) / 2.0,
+              (ctrl.busLocation.lng + student.lng) / 2.0,
+            ),
+            initialZoom: 13.4,
+          ),
+        ),
+
+        // 2. UST YUZEN VELI DURUM VE SOFOR ARAMA CUBUGU
+        SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: Material(
+              color: Colors.white,
+              elevation: 5,
+              shadowColor: Colors.black.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(16),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${student.name} • ${ctrl.driverProfile.plate}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w800,
+                              color: AppTheme.textPrimary,
+                            ),
                           ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.95),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+                          const SizedBox(height: 2),
+                          Row(
                             children: [
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: controller.isTripStarted
-                                        ? AppTheme.savingsGreen
-                                        : AppTheme.warningAmber,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Text(
-                                  controller.isTripStarted
-                                      ? 'Sefer Başladı • ${controller.driverProfile.plate}'
-                                      : 'Sefer Bekleniyor • ${controller.driverProfile.plate}',
-                                  style: const TextStyle(
-                                    fontSize: 12,
+                              Icon(
+                                Icons.circle,
+                                size: 8,
+                                color: isEmergency
+                                    ? AppTheme.emergencyRed
+                                    : AppTheme.savingsGreen,
+                              ),
+                              const SizedBox(width: 5),
+                              Flexible(
+                                child: Text(
+                                  liveGpsBadge,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
                                     fontWeight: FontWeight.w700,
-                                    color: AppTheme.textPrimary,
+                                    color: isEmergency
+                                        ? AppTheme.emergencyRed
+                                        : AppTheme.savingsGreen,
                                   ),
                                 ),
+                              ),
                             ],
                           ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Konumu Yenile',
+                      onPressed: ctrl.refreshLiveServiceForParent,
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(
+                        Icons.refresh_rounded,
+                        size: 20,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    FilledButton.tonalIcon(
+                      key: const Key('parent_top_call_driver_button'),
+                      onPressed: () => PhoneDialerService.openDialer(
+                        context,
+                        ctrl.driverProfile.phone,
+                        label: ctrl.driverProfile.name,
+                      ),
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(0, 38),
+                        padding: const EdgeInsets.symmetric(horizontal: 11),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
                         ),
                       ),
-                      Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(14),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                shape: BoxShape.circle,
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: statusColor.withValues(alpha: 0.2),
-                                    blurRadius: 12,
-                                  ),
-                                ],
-                              ),
-                              child: Icon(
-                                (dayStatus.boarded &&
-                                        controller.isSelectedDateToday)
-                                    ? Icons.check_circle_rounded
-                                    : Icons.directions_bus_rounded,
-                                size: 32,
-                                color: statusColor,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.95),
-                                borderRadius: BorderRadius.circular(14),
-                              ),
-                              child: Text(
-                                statusText,
-                                style: TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w800,
-                                  color: statusColor,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                      icon: const Icon(Icons.phone_rounded, size: 17),
+                      label: const Text('Şoför'),
+                    ),
+                  ],
                 ),
+              ),
+            ),
+          ),
+        ),
 
-                // Kaç durak sonra + Tahmini geliş zamanı özet kutuları
-                if (dayStatus.attending &&
-                    !dayStatus.boarded &&
-                    controller.isSelectedDateToday)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 2),
-                    child: Row(
-                      key: const Key('parent_live_eta_boxes'),
-                      children: [
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color:
-                                  AppTheme.primaryBlue.withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: AppTheme.primaryBlue
-                                    .withValues(alpha: 0.25),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Kaç Durak Sonra',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppTheme.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  stopsAway <= 1
-                                      ? 'Sıradaki Durak!'
-                                      : '$stopsAway Durak Sonra',
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppTheme.primaryBlue,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 10,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppTheme.savingsGreen
-                                  .withValues(alpha: 0.08),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: AppTheme.savingsGreen
-                                    .withValues(alpha: 0.25),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Tahmini Geliş',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppTheme.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '~${eta.toStringAsFixed(0)} dk ($etaClock)',
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w900,
-                                    color: AppTheme.savingsGreen,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+        // 3. SAG KENAR ODAK TUSU
+        Positioned(
+          right: 12,
+          bottom: 224,
+          child: Material(
+            color: Colors.white,
+            elevation: 4,
+            shape: const CircleBorder(),
+            child: InkWell(
+              onTap: _focusBusAndHome,
+              customBorder: const CircleBorder(),
+              child: const SizedBox(
+                width: 46,
+                height: 46,
+                child: Icon(
+                  Icons.my_location_rounded,
+                  color: AppTheme.primaryBlue,
+                  size: 21,
+                ),
+              ),
+            ),
+          ),
+        ),
 
-                // 3 adımlı çok sade yolculuk çubuğu (sadece bugün aktifse)
-                if (dayStatus.attending && controller.isSelectedDateToday)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                    child: _JourneyProgressStrip(
-                      tripStarted: controller.isTripStarted,
-                      boarded: dayStatus.boarded,
-                      boardedTime: dayStatus.boardedTime,
-                    ),
-                  ),
-
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.place_rounded,
-                        color: AppTheme.primaryBlue,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Kayıtlı Durağınız',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                color: AppTheme.textSecondary,
-                              ),
-                            ),
-                            Text(
-                              student.stopName,
-                              style: const TextStyle(
-                                fontSize: 14.5,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      FilledButton.tonalIcon(
-                        onPressed: () => controller.setParentTabIndex(2),
-                        icon: const Icon(Icons.call_rounded, size: 17),
-                        label: const Text('Şoförü Ara'),
-                        style: FilledButton.styleFrom(
-                          minimumSize: const Size(0, 40),
-                        ),
-                      ),
-                    ],
-                  ),
+        // 4. ALT YUZEN VARIS VE TEK TUS KATILIM KARTI
+        Positioned(
+          left: 12,
+          right: 12,
+          bottom: 10,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(
+                color: isEmergency
+                    ? AppTheme.emergencyRed.withValues(alpha: 0.5)
+                    : AppTheme.cardBorder,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
                 ),
               ],
             ),
-          ),
-          const SizedBox(height: 14),
-
-          // Tarihe Dayalı Servis Kullanım Takvimi (Yoklama)
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Tarihe Göre Servis Kullanımı',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  const Text(
-                    'İstediğiniz günü seçip çocuğunuzun o gün servise binip binmeyeceğini bildirin.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-
-                  AttendanceDateStrip(
-                    controller: controller,
-                    statusDotBuilder: (date) {
-                      final st =
-                          controller.getStudentDayStatus(student.id, date);
-                      return st.attending
-                          ? AppTheme.savingsGreen
-                          : AppTheme.warningAmber;
-                    },
-                  ),
-                  const Divider(height: 22),
-
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '$selectedDateText servisi kullanacak mı?',
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.textPrimary,
-                              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AttendanceDateStrip(controller: ctrl),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            headline,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w900,
+                              color: accent,
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              dayStatus.attending
-                                  ? 'Alınacak listesinde.'
-                                  : 'Şoföre gelmeyeceği bildirildi.',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppTheme.textSecondary,
-                              ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            subline,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.textSecondary,
                             ),
-                          ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(
+                        isEmergency
+                            ? Icons.local_hospital_rounded
+                            : Icons.directions_bus_filled_rounded,
+                        color: accent,
+                        size: 23,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                const Divider(height: 1, color: AppTheme.cardBorder),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Servisi Kullanacak',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppTheme.textPrimary,
                         ),
                       ),
-                      Switch(
-                        key: const Key('parent_attendance_switch'),
-                        value: dayStatus.attending,
-                        activeThumbColor: AppTheme.savingsGreen,
-                        onChanged: (val) async {
-                          await controller.toggleStudentAttendance(
-                            student.id,
-                            val,
-                            date: controller.selectedDate,
-                            absenceScope: 'Tüm Gün',
-                            initiatedByParent: true,
-                          );
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              behavior: SnackBarBehavior.floating,
-                              backgroundColor: val
-                                  ? AppTheme.savingsGreen
-                                  : AppTheme.warningAmber,
-                              content: Text(
-                                val
-                                    ? '$selectedDateText için servis listesine eklendi.'
-                                    : '$selectedDateText için gelmeyecek bilgisi şoföre iletildi.',
-                              ),
-                            ),
-                          );
-                        },
+                    ),
+                    Switch(
+                      key: const Key('parent_attendance_switch'),
+                      value: dayStatus.attending,
+                      activeThumbColor: AppTheme.savingsGreen,
+                      onChanged: (val) => ctrl.toggleStudentAttendance(
+                        student.id,
+                        val,
+                        date: ctrl.selectedDate,
+                        initiatedByParent: true,
                       ),
-                    ],
-                  ),
-
-                  if (!dayStatus.attending) ...[
-                    const SizedBox(height: 12),
-                    Row(
+                    ),
+                  ],
+                ),
+                if (!dayStatus.attending)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Row(
                       children: _scopeOptions.map((scope) {
-                        final selected = dayStatus.absenceScope == scope;
-                        return Expanded(
-                          child: Padding(
-                            padding: EdgeInsets.only(
-                              right: scope == _scopeOptions.first ? 8 : 0,
-                            ),
-                            child: ChoiceChip(
-                              key: Key('absence_scope_$scope'),
-                              label: SizedBox(
-                                width: double.infinity,
-                                child: Text(
-                                  scope,
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                              selected: selected,
-                              selectedColor: AppTheme.primaryBlue,
-                              labelStyle: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: selected
-                                    ? Colors.white
-                                    : AppTheme.textPrimary,
-                              ),
-                              onSelected: (_) {
-                                controller.updateAbsenceScopeForDate(
-                                  student.id,
-                                  scope,
-                                  date: controller.selectedDate,
-                                );
-                              },
+                        final active = dayStatus.absenceScope == scope;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            key: Key('absence_scope_$scope'),
+                            label: Text(scope),
+                            selected: active,
+                            onSelected: (_) => ctrl.updateAbsenceScopeForDate(
+                              student.id,
+                              scope,
+                              date: ctrl.selectedDate,
                             ),
                           ),
                         );
                       }).toList(),
                     ),
-                  ],
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
-        ],
+        ),
+      ],
       ),
-    );
-  }
-}
-
-class _JourneyProgressStrip extends StatelessWidget {
-  const _JourneyProgressStrip({
-    required this.tripStarted,
-    required this.boarded,
-    required this.boardedTime,
-  });
-
-  final bool tripStarted;
-  final bool boarded;
-  final String? boardedTime;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        _JourneyStep(
-          label: tripStarted ? 'Yola Çıktı' : 'Hazırlanıyor',
-          done: tripStarted,
-        ),
-        Expanded(
-          child: Container(
-            height: 2.5,
-            color: boarded ? AppTheme.savingsGreen : AppTheme.cardBorder,
-          ),
-        ),
-        _JourneyStep(
-          label: boarded ? 'Bindi (${boardedTime ?? ''})' : 'Servise Binecek',
-          done: boarded,
-        ),
-        Expanded(
-          child: Container(
-            height: 2.5,
-            color: AppTheme.cardBorder,
-          ),
-        ),
-        const _JourneyStep(
-          label: 'Okula Ulaştı',
-          done: false,
-        ),
-      ],
-    );
-  }
-}
-
-class _JourneyStep extends StatelessWidget {
-  const _JourneyStep({required this.label, required this.done});
-
-  final String label;
-  final bool done;
-
-  @override
-  Widget build(BuildContext context) {
-    final color = done ? AppTheme.savingsGreen : AppTheme.oldRouteGrey;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(
-          done ? Icons.check_circle_rounded : Icons.radio_button_unchecked,
-          size: 18,
-          color: color,
-        ),
-        const SizedBox(height: 3),
-        Text(
-          label,
-          style: TextStyle(
-            fontSize: 10.5,
-            fontWeight: done ? FontWeight.w700 : FontWeight.w500,
-            color: done ? AppTheme.textPrimary : AppTheme.textSecondary,
-          ),
-        ),
-      ],
     );
   }
 }
@@ -722,7 +484,7 @@ class _ParentNotificationsTab extends StatelessWidget {
     if (items.isEmpty) {
       return const Center(
         child: Text(
-          'Henüz bir bildiriminiz yok.',
+          'Henüz bildirim bulunmuyor.',
           style: TextStyle(color: AppTheme.textSecondary),
         ),
       );
@@ -731,34 +493,38 @@ class _ParentNotificationsTab extends StatelessWidget {
     return ListView.separated(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       itemCount: items.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
         final item = items[index];
         final isEmergency = item.category == 'acil_durum';
-        final color = isEmergency ? AppTheme.emergencyRed : AppTheme.primaryBlue;
+        final color = isEmergency
+            ? AppTheme.emergencyRed
+            : (item.category == 'durak_atlama'
+                ? AppTheme.warningAmber
+                : AppTheme.primaryBlue);
 
         return Card(
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(13),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
                     color: color.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(11),
                   ),
                   child: Icon(
                     isEmergency
                         ? Icons.emergency_rounded
                         : Icons.notifications_active_rounded,
                     color: color,
-                    size: 20,
+                    size: 19,
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -768,7 +534,7 @@ class _ParentNotificationsTab extends StatelessWidget {
                           Text(
                             item.categoryLabel,
                             style: TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w800,
                               color: color,
                             ),
@@ -777,18 +543,18 @@ class _ParentNotificationsTab extends StatelessWidget {
                           Text(
                             item.timestamp,
                             style: const TextStyle(
-                              fontSize: 12,
+                              fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                               color: AppTheme.textSecondary,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 4),
                       Text(
                         item.message,
                         style: const TextStyle(
-                          fontSize: 13.5,
+                          fontSize: 13,
                           color: AppTheme.textPrimary,
                           height: 1.35,
                         ),
@@ -805,8 +571,8 @@ class _ParentNotificationsTab extends StatelessWidget {
   }
 }
 
-class _ParentContactTab extends StatelessWidget {
-  const _ParentContactTab({
+class _ParentProfileTab extends StatelessWidget {
+  const _ParentProfileTab({
     required this.controller,
     required this.student,
   });
@@ -834,12 +600,20 @@ class _ParentContactTab extends StatelessWidget {
     'Kalp',
   ];
 
-  void _showCallFeedback(BuildContext context, String title, String phone) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        behavior: SnackBarBehavior.floating,
-        content: Text('$title aranıyor: $phone'),
-      ),
+  Future<void> _updateHomeStop(BuildContext context) async {
+    final picked = await showMapStopPickerSheet(
+      context: context,
+      controller: controller,
+      initialStopName: student.stopName,
+      initialLat: student.lat,
+      initialLng: student.lng,
+    );
+    if (picked == null) return;
+    await controller.updateStudentStopLocation(
+      studentId: student.id,
+      stopName: picked.stopName,
+      lat: picked.lat,
+      lng: picked.lng,
     );
   }
 
@@ -864,32 +638,23 @@ class _ParentContactTab extends StatelessWidget {
             return SingleChildScrollView(
               padding: EdgeInsets.fromLTRB(
                 20,
-                20,
+                18,
                 20,
                 MediaQuery.of(ctx).viewInsets.bottom + 24,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text(
-                    'Öğrenci Sağlık & Alerji Kartı',
+                    'Acil Sağlık Bilgileri',
                     style: TextStyle(
-                      fontSize: 18,
+                      fontSize: 17,
                       fontWeight: FontWeight.w800,
                       color: AppTheme.textPrimary,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Bu bilgiler acil bir durumda şoförün doğru hastaneyi seçmesine yardımcı olur.',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
+                  const SizedBox(height: 14),
                   DropdownButtonFormField<String>(
                     initialValue: selectedBlood,
                     decoration: InputDecoration(
@@ -907,17 +672,7 @@ class _ParentContactTab extends StatelessWidget {
                       if (v != null) setModalState(() => selectedBlood = v);
                     },
                   ),
-                  const SizedBox(height: 14),
-
-                  const Text(
-                    'Alerji veya Kronik Durum',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -927,9 +682,6 @@ class _ParentContactTab extends StatelessWidget {
                         key: Key('health_tag_$tag'),
                         label: Text(tag),
                         selected: active,
-                        selectedColor:
-                            AppTheme.emergencyRed.withValues(alpha: 0.16),
-                        checkmarkColor: AppTheme.emergencyRed,
                         onSelected: (v) {
                           setModalState(() {
                             if (v) {
@@ -942,36 +694,30 @@ class _ParentContactTab extends StatelessWidget {
                       );
                     }).toList(),
                   ),
-                  const SizedBox(height: 14),
-
+                  const SizedBox(height: 12),
                   TextField(
                     key: const Key('health_note_field'),
                     controller: noteController,
-                    maxLines: 2,
                     decoration: InputDecoration(
-                      labelText: 'Alerji / Acil İlaç Notu',
-                      hintText: 'Örn: Fıstık alerjisi, çantasında EpiPen var',
+                      labelText: 'Acil İlaç veya Not',
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
                   ),
                   const SizedBox(height: 12),
-
                   TextField(
                     key: const Key('health_emergency_phone_field'),
                     controller: phoneController,
                     keyboardType: TextInputType.phone,
                     decoration: InputDecoration(
-                      labelText: 'Acil Durumda Aranacak 2. Kişi',
-                      hintText: '0533 210 10 01',
+                      labelText: '2. Acil Telefon',
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
-
+                  const SizedBox(height: 16),
                   FilledButton(
                     key: const Key('save_health_info_button'),
                     onPressed: () async {
@@ -982,16 +728,6 @@ class _ParentContactTab extends StatelessWidget {
                         healthTags: selectedTags.toList(),
                         healthNote: noteController.text,
                         emergencyContactPhone: phoneController.text,
-                      );
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          behavior: SnackBarBehavior.floating,
-                          backgroundColor: AppTheme.savingsGreen,
-                          content: Text(
-                            'Sağlık ve alerji bilgileri şoförle paylaşıldı.',
-                          ),
-                        ),
                       );
                     },
                     child: const Text('Kaydet'),
@@ -1014,11 +750,60 @@ class _ParentContactTab extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Sağlık & Alerji Kartı (Sade özet + Düzenle butonu)
+          // 1. Ogrenci Kimlik Karti
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE8F0FE),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(
+                      Icons.school_rounded,
+                      color: AppTheme.primaryBlue,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          student.name,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          'Öğrenci No ${student.studentCode} • ${student.parentPhone}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 2. Acil Saglik Karti
           Card(
             key: const Key('parent_health_card'),
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1032,158 +817,216 @@ class _ParentContactTab extends StatelessWidget {
                       const SizedBox(width: 8),
                       const Expanded(
                         child: Text(
-                          'Sağlık & Alerji Kartı',
+                          'Acil Sağlık ve Alerji Kartı',
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                             color: AppTheme.textPrimary,
                           ),
                         ),
                       ),
-                      TextButton.icon(
+                      TextButton(
                         key: const Key('edit_health_card_button'),
                         onPressed: () => _showHealthEditSheet(context),
-                        icon: const Icon(Icons.edit_outlined, size: 17),
-                        label: const Text('Düzenle'),
+                        child: const Text('Düzenle'),
                       ),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  _InfoLine(label: 'Kan Grubu', value: student.bloodType),
-                  _InfoLine(
-                    label: 'Durum / Alerji',
-                    value: student.healthTags.isEmpty
-                        ? 'Belirtilmedi'
-                        : student.healthTags.join(', '),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      _BadgeChip(
+                        label: 'Kan ${student.bloodType}',
+                        bg: const Color(0xFFFEE2E2),
+                        fg: const Color(0xFF991B1B),
+                      ),
+                      for (final tag in student.healthTags)
+                        _BadgeChip(
+                          label: tag,
+                          bg: const Color(0xFFFEF3C7),
+                          fg: const Color(0xFF92400E),
+                        ),
+                    ],
                   ),
-                  if (student.healthNote.isNotEmpty)
-                    _InfoLine(label: 'Acil İlaç / Not', value: student.healthNote),
-                  if (student.emergencyContactPhone.isNotEmpty)
-                    _InfoLine(
-                      label: '2. Acil Telefon',
-                      value: student.emergencyContactPhone,
+                  if (student.healthNote.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: AppTheme.scaffoldBg,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        student.healthNote,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary,
+                        ),
+                      ),
                     ),
+                  ],
+                  if (student.emergencyContactPhone.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '2. Acil Tel • ${student.emergencyContactPhone}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
           ),
           const SizedBox(height: 12),
 
-          // Şoför İletişim Kartı (Okul Yönetimi Atama Rozeti ile)
+          // 3. Ev Duragi Konumu Guncelleme
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.home_work_outlined,
+                    color: AppTheme.savingsGreen,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Ev Durağı Konumu',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          student.stopName,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('parent_update_stop_button'),
+                    onPressed: () => _updateHomeStop(context),
+                    icon: const Icon(Icons.pin_drop_outlined, size: 17),
+                    label: const Text('Güncelle'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 4. Atanan Servis & Okul Arama
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      const Text(
-                        'Atanan Servis & Şoför',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.textSecondary,
-                        ),
+                      const Icon(
+                        Icons.directions_bus_filled_rounded,
+                        color: AppTheme.primaryBlue,
+                        size: 22,
                       ),
-                      const Spacer(),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppTheme.primaryBlue.withValues(alpha: 0.1),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Text(
-                          'Okul Yönetimi Ataması',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.primaryBlue,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      CircleAvatar(
-                        radius: 22,
-                        backgroundColor:
-                            AppTheme.primaryBlue.withValues(alpha: 0.12),
-                        child: const Icon(
-                          Icons.person_rounded,
-                          color: AppTheme.primaryBlue,
-                          size: 26,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 10),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              driver.name,
+                              '${driver.plate} • ${driver.name}',
                               style: const TextStyle(
-                                fontSize: 15.5,
+                                fontSize: 14,
                                 fontWeight: FontWeight.w800,
                                 color: AppTheme.textPrimary,
                               ),
                             ),
                             Text(
-                              'Plaka: ${driver.plate} • ${driver.phone}',
+                              driver.phone,
                               style: const TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 12,
                                 color: AppTheme.textSecondary,
                               ),
                             ),
                           ],
                         ),
                       ),
+                      FilledButton.icon(
+                        key: const Key('parent_profile_call_driver_button'),
+                        onPressed: () => PhoneDialerService.openDialer(
+                          context,
+                          driver.phone,
+                          label: driver.name,
+                        ),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.savingsGreen,
+                          minimumSize: const Size(0, 38),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        icon: const Icon(Icons.phone_rounded, size: 16),
+                        label: const Text('Ara'),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const Divider(height: 20),
                   Row(
                     children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () => _showCallFeedback(
-                            context,
-                            driver.name,
-                            driver.phone,
-                          ),
-                          icon: const Icon(Icons.call_rounded, size: 17),
-                          label: const Text('Şoförü Ara'),
-                          style: FilledButton.styleFrom(
-                            minimumSize: const Size.fromHeight(42),
-                          ),
-                        ),
+                      const Icon(
+                        Icons.school_outlined,
+                        color: AppTheme.textSecondary,
+                        size: 22,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                behavior: SnackBarBehavior.floating,
-                                content: Text(
-                                  '${driver.name} (${driver.phone}) için mesaj penceresi açılıyor...',
-                                ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              controller.school.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.textPrimary,
                               ),
-                            );
-                          },
-                          icon: const Icon(Icons.message_outlined, size: 17),
-                          label: const Text('Mesaj Yaz'),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size.fromHeight(42),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
                             ),
-                          ),
+                            Text(
+                              driver.schoolPhone,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textSecondary,
+                              ),
+                            ),
+                          ],
                         ),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('parent_profile_call_school_button'),
+                        onPressed: () => PhoneDialerService.openDialer(
+                          context,
+                          driver.schoolPhone,
+                          label: controller.school.name,
+                        ),
+                        icon: const Icon(Icons.phone_outlined, size: 16),
+                        label: const Text('Okul'),
                       ),
                     ],
                   ),
@@ -1191,60 +1034,19 @@ class _ParentContactTab extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 12),
-
-          // Okul Yönetimi İletişim Kartı
-          Card(
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 8,
-              ),
-              leading: Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: AppTheme.savingsGreen.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(
-                  Icons.school_rounded,
-                  color: AppTheme.savingsGreen,
-                ),
-              ),
-              title: Text(
-                controller.school.name,
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              subtitle: Text('Okul Yönetimi • ${driver.schoolPhone}'),
-              trailing: IconButton.filledTonal(
-                onPressed: () => _showCallFeedback(
-                  context,
-                  controller.school.name,
-                  driver.schoolPhone,
-                ),
-                icon: const Icon(Icons.call_rounded),
-              ),
-            ),
-          ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 18),
 
           OutlinedButton.icon(
+            key: const Key('parent_logout_button'),
             onPressed: controller.logout,
-            icon: const Icon(Icons.logout_rounded),
-            label: const Text('Çıkış Yap / Hesap Değiştir'),
+            icon: const Icon(Icons.logout_rounded, size: 18),
+            label: const Text('Çıkış Yap'),
             style: OutlinedButton.styleFrom(
               foregroundColor: AppTheme.emergencyRed,
               side: BorderSide(
                 color: AppTheme.emergencyRed.withValues(alpha: 0.5),
               ),
               minimumSize: const Size.fromHeight(46),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
-              ),
             ),
           ),
         ],
@@ -1253,40 +1055,32 @@ class _ParentContactTab extends StatelessWidget {
   }
 }
 
-class _InfoLine extends StatelessWidget {
-  const _InfoLine({required this.label, required this.value});
+class _BadgeChip extends StatelessWidget {
+  const _BadgeChip({
+    required this.label,
+    required this.bg,
+    required this.fg,
+  });
 
   final String label;
-  final String value;
+  final Color bg;
+  final Color fg;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 112,
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 12.5,
-                color: AppTheme.textSecondary,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.textPrimary,
-              ),
-            ),
-          ),
-        ],
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w800,
+          color: fg,
+        ),
       ),
     );
   }

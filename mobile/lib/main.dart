@@ -30,7 +30,9 @@ class _DecisionFlowAppState extends State<DecisionFlowApp> {
     super.initState();
     _ownsController = widget.controller == null;
     _controller = widget.controller ?? KdsController();
-    _controller.initialize();
+    if (_ownsController || _controller.students.isEmpty) {
+      _controller.initialize();
+    }
   }
 
   @override
@@ -53,14 +55,7 @@ class _DecisionFlowAppState extends State<DecisionFlowApp> {
           if (_controller.isLoading) {
             return const Scaffold(
               body: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 12),
-                    Text('GüvenServis yükleniyor...'),
-                  ],
-                ),
+                child: CircularProgressIndicator(),
               ),
             );
           }

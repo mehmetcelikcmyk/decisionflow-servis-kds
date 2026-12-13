@@ -46,6 +46,11 @@ class ServiceMapView extends StatefulWidget {
     this.nextPendingStudentId,
     this.recommendedHospitalId,
     this.selectedMarkerId,
+    this.deviceGpsLocation,
+    this.deviceGpsAccuracyMeters,
+    this.highlightedStudentId,
+    this.pickerPinLocation,
+    this.showHospitals = true,
     this.mapController,
     this.tileProvider,
     this.initialCenter = defaultGaziantepCenter,
@@ -88,6 +93,11 @@ class ServiceMapView extends StatefulWidget {
   final int? nextPendingStudentId;
   final int? recommendedHospitalId;
   final String? selectedMarkerId;
+  final GeoPointModel? deviceGpsLocation;
+  final double? deviceGpsAccuracyMeters;
+  final int? highlightedStudentId;
+  final GeoPointModel? pickerPinLocation;
+  final bool showHospitals;
   final MapController? mapController;
   final TileProvider? tileProvider;
   final LatLng initialCenter;
@@ -342,24 +352,26 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 3. Hastaneler (acil durumda kolay dokunulabilmesi için durakların üstünde)
-    for (final hospital in widget.hospitals) {
-      final isTarget = widget.recommendedHospitalId == hospital.id;
-      markers.add(
-        Marker(
-          point: LatLng(hospital.lat, hospital.lng),
-          width: isTarget ? 44 : 38,
-          height: isTarget ? 44 : 38,
-          child: Center(
-            child: HospitalMarkerPin(
-              hospitalId: hospital.id,
-              isRecommendedTarget: isTarget,
-              isSelected: widget.selectedMarkerId == 'hospital_${hospital.id}',
-              onTap: () => widget.onHospitalTap?.call(hospital),
+    // 3. Hastaneler
+    if (widget.showHospitals) {
+      for (final hospital in widget.hospitals) {
+        final isTarget = widget.recommendedHospitalId == hospital.id;
+        markers.add(
+          Marker(
+            point: LatLng(hospital.lat, hospital.lng),
+            width: isTarget ? 44 : 38,
+            height: isTarget ? 44 : 38,
+            child: Center(
+              child: HospitalMarkerPin(
+                hospitalId: hospital.id,
+                isRecommendedTarget: isTarget,
+                isSelected: widget.selectedMarkerId == 'hospital_${hospital.id}',
+                onTap: () => widget.onHospitalTap?.call(hospital),
+              ),
             ),
           ),
-        ),
-      );
+        );
+      }
     }
 
     // 4. Okul
@@ -396,7 +408,58 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 6. Servis aracı (en üstte)
+    // 6. Gercek Telefon GPS Mavi Noktasi ve Dogruluk Halkasi (Google Haritalar tarzi)
+    if (widget.deviceGpsLocation != null) {
+      final acc = (widget.deviceGpsAccuracyMeters ?? 12.0).clamp(6.0, 60.0);
+      final haloDiameter = (acc * 2.1).clamp(44.0, 96.0);
+      markers.add(
+        Marker(
+          point: LatLng(
+            widget.deviceGpsLocation!.lat,
+            widget.deviceGpsLocation!.lng,
+          ),
+          width: haloDiameter,
+          height: haloDiameter,
+          child: IgnorePointer(
+            child: Center(
+              child: Container(
+                key: const Key('marker_device_gps_halo'),
+                width: haloDiameter,
+                height: haloDiameter,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0xFF4285F4).withValues(alpha: 0.18),
+                  border: Border.all(
+                    color: const Color(0xFF4285F4).withValues(alpha: 0.42),
+                    width: 1.2,
+                  ),
+                ),
+                child: Center(
+                  child: Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: const Color(0xFF1A73E8),
+                      border: Border.all(color: Colors.white, width: 3),
+                      boxShadow: [
+                        BoxShadow(
+                          color: const Color(0xFF1A73E8).withValues(alpha: 0.45),
+                          blurRadius: 8,
+                          spreadRadius: 1,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 7. Servis aracı (en üstte)
     markers.add(
       Marker(
         point: LatLng(widget.busLocation.lat, widget.busLocation.lng),
@@ -411,6 +474,26 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         ),
       ),
     );
+
+    // 8. Durak konum secici ignesi (varsa)
+    if (widget.pickerPinLocation != null) {
+      markers.add(
+        Marker(
+          point: LatLng(
+            widget.pickerPinLocation!.lat,
+            widget.pickerPinLocation!.lng,
+          ),
+          width: 48,
+          height: 48,
+          alignment: Alignment.topCenter,
+          child: const Icon(
+            Icons.location_on_rounded,
+            size: 44,
+            color: Color(0xFFD93025),
+          ),
+        ),
+      );
+    }
 
     return markers;
   }

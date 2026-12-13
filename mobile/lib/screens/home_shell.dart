@@ -2,19 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/service_settings_sheet.dart';
 import 'attendance_screen.dart';
+import 'driver_profile_screen.dart';
 import 'emergency_screen.dart';
 import 'map_integration_screen.dart';
-import 'notifications_screen.dart';
 import 'what_if_screen.dart';
 
-/// Şoför Tarafı 4 Sekmeli Ana Kabuk (BottomNavigationBar).
-///
-/// 1. Harita Ekranı      -> Büyük harita alanı + Şerife'nin harita yuvası
-/// 2. Öğrenci Yoklama    -> Gelmeyen öğrenci anahtarı ve tasarruf bandı
-/// 3. Ne Olurdu Analizi  -> Görsel rota kıyaslama ve öncelik çubukları
-/// 4. Bildirim Geçmişi   -> Veli ve okul yönetimine giden otomatik uyarılar
 class HomeShell extends StatefulWidget {
   const HomeShell({
     super.key,
@@ -23,9 +16,6 @@ class HomeShell extends StatefulWidget {
   });
 
   final KdsController controller;
-
-  /// Şerife'nin `feat/mobile-map` dalındaki harita ekranını entegre ederken
-  /// bu builder'ı geçmek yeterlidir.
   final Widget Function(
     BuildContext context,
     KdsController controller,
@@ -38,10 +28,10 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   static const _tabTitles = [
-    'Servis Haritası',
-    'Öğrenci Yoklama',
-    'Senaryo Analizi',
-    'Bildirim Geçmişi',
+    'Harita',
+    'Öğrenciler ve Yoklama',
+    'Karar Merkezi',
+    'Profil ve Servis',
   ];
 
   void _openEmergencyScreen() {
@@ -58,6 +48,7 @@ class _HomeShellState extends State<HomeShell> {
       listenable: widget.controller,
       builder: (context, _) {
         final ctrl = widget.controller;
+        final isFullMapTab = ctrl.currentTabIndex == 0;
 
         final pages = [
           widget.mapScreenBuilder != null
@@ -68,108 +59,38 @@ class _HomeShellState extends State<HomeShell> {
                 ),
           AttendanceScreen(controller: ctrl),
           WhatIfScreen(controller: ctrl),
-          NotificationsScreen(controller: ctrl),
+          DriverProfileScreen(controller: ctrl),
         ];
 
         return Scaffold(
-          appBar: AppBar(
-            title: Row(
-              children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
-                  child: Image.asset(
-                    'assets/app_logo.png',
-                    width: 34,
-                    height: 34,
-                    fit: BoxFit.cover,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _tabTitles[ctrl.currentTabIndex],
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        'GüvenServis • ${ctrl.driverProfile.plate}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                          color: AppTheme.textSecondary,
+          appBar: isFullMapTab
+              ? null
+              : AppBar(
+                  title: Text(_tabTitles[ctrl.currentTabIndex]),
+                  actions: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: FilledButton.icon(
+                        key: const Key('appbar_emergency_button'),
+                        onPressed: _openEmergencyScreen,
+                        icon: const Icon(Icons.emergency_rounded, size: 17),
+                        label: const Text('ACİL'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.emergencyRed,
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          textStyle: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w800,
+                          ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              // Her sekmeden tek tuşla acil durum ekranını açma kısayolu
-              FilledButton.icon(
-                key: const Key('appbar_emergency_button'),
-                onPressed: _openEmergencyScreen,
-                icon: const Icon(Icons.emergency_rounded, size: 17),
-                label: const Text('ACİL'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emergencyRed,
-                  foregroundColor: Colors.white,
-                  minimumSize: const Size(0, 36),
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  textStyle: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-              PopupMenuButton<String>(
-                key: const Key('driver_more_menu'),
-                icon: const Icon(Icons.more_vert_rounded),
-                onSelected: (value) {
-                  if (value == 'settings') {
-                    showServiceSettingsSheet(context, widget.controller);
-                  } else if (value == 'logout') {
-                    ctrl.logout();
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    value: 'settings',
-                    child: Row(
-                      children: [
-                        Icon(Icons.tune_rounded, size: 18),
-                        SizedBox(width: 10),
-                        Flexible(child: Text('Servis Ayarları')),
-                      ],
                     ),
-                  ),
-                  PopupMenuItem(
-                    value: 'logout',
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.logout_rounded,
-                          size: 18,
-                          color: AppTheme.emergencyRed,
-                        ),
-                        SizedBox(width: 10),
-                        Text(
-                          'Çıkış Yap',
-                          style: TextStyle(color: AppTheme.emergencyRed),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                  ],
+                ),
           body: IndexedStack(
+            sizing: StackFit.expand,
             index: ctrl.currentTabIndex,
             children: pages,
           ),
@@ -187,39 +108,25 @@ class _HomeShellState extends State<HomeShell> {
                   isLabelVisible: ctrl.absentCount > 0,
                   label: Text('${ctrl.absentCount}'),
                   backgroundColor: AppTheme.warningAmber,
-                  child: const Icon(Icons.fact_check_outlined),
+                  child: const Icon(Icons.people_outline_rounded),
                 ),
                 selectedIcon: Badge(
                   isLabelVisible: ctrl.absentCount > 0,
                   label: Text('${ctrl.absentCount}'),
                   backgroundColor: AppTheme.warningAmber,
-                  child: const Icon(Icons.fact_check_rounded),
+                  child: const Icon(Icons.people_alt_rounded),
                 ),
-                label: 'Yoklama',
+                label: 'Öğrenciler',
               ),
               const NavigationDestination(
-                icon: Icon(Icons.compare_arrows_outlined),
-                selectedIcon: Icon(Icons.compare_arrows_rounded),
-                label: 'Senaryo',
+                icon: Icon(Icons.alt_route_rounded),
+                selectedIcon: Icon(Icons.alt_route_rounded),
+                label: 'Karar',
               ),
-              NavigationDestination(
-                icon: Badge(
-                  isLabelVisible: ctrl.notifications.isNotEmpty,
-                  label: Text('${ctrl.notifications.length}'),
-                  backgroundColor: ctrl.isEmergencyModeActive
-                      ? AppTheme.emergencyRed
-                      : AppTheme.primaryBlue,
-                  child: const Icon(Icons.notifications_outlined),
-                ),
-                selectedIcon: Badge(
-                  isLabelVisible: ctrl.notifications.isNotEmpty,
-                  label: Text('${ctrl.notifications.length}'),
-                  backgroundColor: ctrl.isEmergencyModeActive
-                      ? AppTheme.emergencyRed
-                      : AppTheme.primaryBlue,
-                  child: const Icon(Icons.notifications_active_rounded),
-                ),
-                label: 'Bildirimler',
+              const NavigationDestination(
+                icon: Icon(Icons.person_outline_rounded),
+                selectedIcon: Icon(Icons.person_rounded),
+                label: 'Profil',
               ),
             ],
           ),

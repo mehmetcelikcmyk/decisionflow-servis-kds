@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
-/// Harita işaretçisine dokununca açılan bilgi balonu verisi.
 class MapInfoBubbleData {
   const MapInfoBubbleData({
     required this.markerId,
@@ -17,6 +16,7 @@ class MapInfoBubbleData {
     this.onPrimaryAction,
     this.secondaryActionLabel,
     this.onSecondaryAction,
+    this.onCallTap,
   });
 
   final String markerId;
@@ -31,9 +31,9 @@ class MapInfoBubbleData {
   final VoidCallback? onPrimaryAction;
   final String? secondaryActionLabel;
   final VoidCallback? onSecondaryAction;
+  final VoidCallback? onCallTap;
 }
 
-/// Harita üzerinde bir pine dokunulduğunda açılan yüksek kontrastlı bilgi balonu.
 class MapInfoBubble extends StatelessWidget {
   const MapInfoBubble({
     super.key,
@@ -49,16 +49,16 @@ class MapInfoBubble extends StatelessWidget {
     return Material(
       key: const Key('map_info_bubble'),
       color: Colors.white,
-      elevation: 6,
-      shadowColor: Colors.black.withValues(alpha: 0.16),
-      borderRadius: BorderRadius.circular(16),
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.18),
+      borderRadius: BorderRadius.circular(20),
       child: Container(
         padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: data.accentColor.withValues(alpha: 0.45),
-            width: 1.5,
+            color: data.accentColor.withValues(alpha: 0.4),
+            width: 1.4,
           ),
         ),
         child: Column(
@@ -72,7 +72,7 @@ class MapInfoBubble extends StatelessWidget {
                   width: 38,
                   height: 38,
                   decoration: BoxDecoration(
-                    color: data.accentColor.withValues(alpha: 0.13),
+                    color: data.accentColor.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(11),
                   ),
                   child: Icon(data.icon, color: data.accentColor, size: 21),
@@ -88,7 +88,7 @@ class MapInfoBubble extends StatelessWidget {
                           vertical: 2,
                         ),
                         decoration: BoxDecoration(
-                          color: data.accentColor.withValues(alpha: 0.13),
+                          color: data.accentColor.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -100,7 +100,7 @@ class MapInfoBubble extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 3),
                       Text(
                         data.title,
                         maxLines: 2,
@@ -111,10 +111,9 @@ class MapInfoBubble extends StatelessWidget {
                           color: AppTheme.textPrimary,
                         ),
                       ),
-                      const SizedBox(height: 2),
                       Text(
                         data.subtitle,
-                        maxLines: 2,
+                        maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 12,
@@ -125,12 +124,21 @@ class MapInfoBubble extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (data.onCallTap != null)
+                  IconButton.filledTonal(
+                    key: const Key('map_info_bubble_call'),
+                    onPressed: data.onCallTap,
+                    style: IconButton.styleFrom(
+                      backgroundColor: const Color(0xFFECFDF5),
+                      foregroundColor: AppTheme.savingsGreen,
+                    ),
+                    icon: const Icon(Icons.phone_rounded, size: 19),
+                  ),
                 IconButton(
                   key: const Key('map_info_bubble_close'),
                   onPressed: onClose,
                   icon: const Icon(Icons.close_rounded, size: 20),
                   visualDensity: VisualDensity.compact,
-                  tooltip: 'Kapat',
                 ),
               ],
             ),

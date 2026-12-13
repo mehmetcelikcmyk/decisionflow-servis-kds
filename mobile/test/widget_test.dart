@@ -1,16 +1,24 @@
 import 'package:decisionflow_mobile/main.dart';
+import 'package:decisionflow_mobile/services/phone_dialer_service.dart';
 import 'package:decisionflow_mobile/state/kds_controller.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('PhoneDialerService telefon numaralarini temizler', () {
+    expect(PhoneDialerService.sanitizePhone('112'), '112');
+    expect(PhoneDialerService.sanitizePhone('0532 410 27 00'), '05324102700');
+    expect(PhoneDialerService.sanitizePhone('+90 (532) 410-27-00'), '+905324102700');
+  });
+
   testWidgets(
-    'Tarihe dayalı yoklama, okul ataması, 2 adımlı animasyonlu Senaryo -> Harita ve Acil Durum akışı',
+    'Giris, Veli Gercek Haritali Takip, Profil Saglik, Sofor Ogrenciler, Karar Merkezi ve TOPSIS Acil akisi',
     (WidgetTester tester) async {
       await tester.pumpWidget(const DecisionFlowApp());
       await tester.pumpAndSettle();
 
-      // 1. Kayıtlı olmayan öğrenci girememeli
+      // 1. Kayitli olmayan ogrenci girememeli
       await tester.tap(find.byKey(const Key('role_tab_parent')));
       await tester.pumpAndSettle();
 
@@ -28,13 +36,16 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('login_error_banner')), findsOneWidget);
 
-      // 2. Kayıtlı veli girişi (Ahmet Yılmaz - 1001)
+      // 2. Kayitli veli girisi -> Tam ekran gercek FlutterMap haritasi gorunmeli
       final quickParent = find.byKey(const Key('quick_demo_parent'));
       await tester.ensureVisible(quickParent);
       await tester.tap(quickParent);
       await tester.pumpAndSettle();
 
-      // Tarih şeridinden Yarın'ı seç ve "Sadece Sabah" gelmeyecek olarak işaretle
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.byKey(const Key('parent_top_call_driver_button')), findsOneWidget);
+
+      // Tarih seridinden Yarin secilip Sadece Sabah izinli isaretlenmeli
       final tomorrow = DateTime.now().add(const Duration(days: 1));
       final tomorrowChip =
           find.byKey(Key('date_chip_${KdsController.dateKey(tomorrow)}'));
@@ -47,26 +58,23 @@ void main() {
       await tester.tap(parentSwitch);
       await tester.pumpAndSettle();
 
-      // SnackBar'ın alt çipleri kapatmaması için süreyi ilerlet
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpAndSettle();
-
       final morningScope = find.byKey(const Key('absence_scope_Sadece Sabah'));
       await tester.ensureVisible(morningScope);
       await tester.tap(morningScope);
       await tester.pumpAndSettle();
 
-      // İletişim sekmesinde Okul Yönetimi Ataması ve Sağlık Kartı görünmeli
-      await tester.tap(find.text('İletişim'));
+      // Veli Profil sekmesinde Saglik Karti ve Ev Duragi Guncelle gorunmeli
+      await tester.tap(find.text('Profil'));
       await tester.pumpAndSettle();
-      expect(find.text('Okul Yönetimi Ataması'), findsOneWidget);
       expect(find.byKey(const Key('parent_health_card')), findsOneWidget);
+      expect(find.byKey(const Key('parent_update_stop_button')), findsOneWidget);
 
-      // Çıkış yap -> Şoför girişi
-      await tester.tap(find.byKey(const Key('parent_logout_button')));
+      // Cikis yap -> Sofor girisi
+      final parentLogout = find.byKey(const Key('parent_logout_button'));
+      await tester.ensureVisible(parentLogout);
+      await tester.tap(parentLogout);
       await tester.pumpAndSettle();
 
-      // Şoför girişi artık hazır dolu gelmiyor, plaka ve şifre elle girilir
       await tester.enterText(
         find.byKey(const Key('driver_plate_field')),
         '27 S 1042',
@@ -77,12 +85,12 @@ void main() {
       await tester.tap(driverSubmit);
       await tester.pumpAndSettle();
 
-      // 3. Şoför Yoklama: Yarın seçili olarak velinin bildirimi anında görünmeli
-      await tester.tap(find.text('Yoklama'));
+      // 3. Sofor Ogrenciler sekmesinde velinin Yarin bildirimi gorunmeli
+      await tester.tap(find.text('Öğrenciler'));
       await tester.pumpAndSettle();
       expect(find.text('Gelmeyecek • Sadece Sabah'), findsOneWidget);
 
-      // Bugün'e geçip Bindi ✓ butonunu test et
+      // Bugun'e gecip Bindi butonunu test et
       final today = DateTime.now();
       await tester
           .tap(find.byKey(Key('date_chip_${KdsController.dateKey(today)}')));
@@ -91,18 +99,10 @@ void main() {
       await tester.ensureVisible(boardedBtn);
       await tester.tap(boardedBtn);
       await tester.pumpAndSettle();
-      expect(find.text('Bindi ✓'), findsOneWidget);
+      expect(find.text('Serviste'), findsOneWidget);
 
-      // 4. 2 adımlı animasyonlu Senaryo akışı -> Haritada Göster
-      await tester.tap(find.text('Senaryo'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Hangi durumu test etmek istiyorsun?'), findsOneWidget);
-      final startAnalysis =
-          find.byKey(const Key('start_what_if_analysis_button'));
-      await tester.ensureVisible(startAnalysis);
-      await tester.tap(startAnalysis);
-      await tester.pump(const Duration(milliseconds: 200));
+      // 4. Karar Merkezi gercek harita onizlemesi -> Haritada Onizle
+      await tester.tap(find.text('Karar'));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('what_if_comparison_card')), findsOneWidget);
@@ -111,11 +111,10 @@ void main() {
       await tester.tap(showOnMap);
       await tester.pumpAndSettle();
 
-      // Harita sekmesinde senaryo önizleme bandı görünmeli
       expect(find.byKey(const Key('map_scenario_overlay_strip')), findsOneWidget);
 
-      // 5. Acil durum TOPSIS + 112 butonu
-      await tester.tap(find.byKey(const Key('appbar_emergency_button')));
+      // 5. Harita ustundeki tek kirmizi ACIL butonu -> TOPSIS + 112 Ara
+      await tester.tap(find.byKey(const Key('one_tap_emergency_button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('call_112_button')), findsOneWidget);
       await tester.tap(find.byKey(const Key('emergency_case_bayilma')));

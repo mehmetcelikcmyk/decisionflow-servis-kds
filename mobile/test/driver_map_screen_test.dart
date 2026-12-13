@@ -312,7 +312,7 @@ void main() {
       await tester.tap(find.byKey(const Key('show_student_eta_list_button')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('student_eta_sheet_list')), findsOneWidget);
-      expect(find.text('Bildirildi ✓'), findsOneWidget);
+      expect(find.text('Bildirildi'), findsOneWidget);
     },
   );
 
@@ -362,7 +362,7 @@ void main() {
         AppTheme.passedRouteFaded.withValues(alpha: 0.72),
       );
       expect(afterPassLayer.polylines[1].color, AppTheme.primaryBlue);
-      expect(find.text('Geçilen Yol'), findsOneWidget);
+      expect(find.textContaining('Geçilen Yol'), findsOneWidget);
     },
   );
 

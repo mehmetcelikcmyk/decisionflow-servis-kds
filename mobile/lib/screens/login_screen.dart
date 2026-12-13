@@ -3,13 +3,8 @@ import 'package:flutter/material.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import 'register_screen.dart';
 
-/// Sade giriş ekranı.
-///
-/// Her rol için en fazla iki alan vardır. Kapasite, okul ve öğrenci listesi
-/// gibi kurulum işleri giriş sonrasında şoför menüsündeki "Servis Ayarları"
-/// bölümüne taşındı. Veli ilk girişte küçük bir bağlantıyla etkinleştirme
-/// adımına geçer.
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key, required this.controller});
 
@@ -23,6 +18,7 @@ class _LoginScreenState extends State<LoginScreen> {
   UserRole _selectedRole = UserRole.driver;
   bool _isActivationMode = false;
   bool _obscurePin = true;
+  bool _isSubmitting = false;
   String? _formError;
 
   final _driverPlateController = TextEditingController();
@@ -41,13 +37,16 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  void _submit() {
-    setState(() => _formError = null);
+  Future<void> _submit() async {
+    setState(() {
+      _formError = null;
+      _isSubmitting = true;
+    });
 
-    final String? error;
+    String? error;
     if (_selectedRole == UserRole.driver) {
-      error = widget.controller.loginAsDriver(
-        plateOrCode: _driverPlateController.text,
+      error = await widget.controller.loginDriverAccount(
+        plateOrPhone: _driverPlateController.text,
         pin: _driverPinController.text,
       );
     } else if (_isActivationMode) {
@@ -57,15 +56,17 @@ class _LoginScreenState extends State<LoginScreen> {
         newPin: _parentPinController.text,
       );
     } else {
-      error = widget.controller.loginAsParent(
-        studentCodeOrPhone: _parentIdController.text,
+      error = await widget.controller.loginParentAccount(
+        phoneOrCode: _parentIdController.text,
         pin: _parentPinController.text,
       );
     }
 
-    if (error != null) {
-      setState(() => _formError = error);
-    }
+    if (!mounted) return;
+    setState(() {
+      _isSubmitting = false;
+      _formError = error;
+    });
   }
 
   void _quickDemoDriver() {
@@ -75,7 +76,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _selectedRole = UserRole.driver;
       _formError = null;
     });
-    _submit();
+    widget.controller.loginAsDriver(plateOrCode: '27 S 1042', pin: '1234');
   }
 
   void _quickDemoParent() {
@@ -86,7 +87,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _isActivationMode = false;
       _formError = null;
     });
-    _submit();
+    widget.controller.loginAsParent(studentCodeOrPhone: '1001', pin: '1234');
   }
 
   void _selectRole(UserRole role) {
@@ -95,6 +96,17 @@ class _LoginScreenState extends State<LoginScreen> {
       _isActivationMode = false;
       _formError = null;
     });
+  }
+
+  void _openRegisterScreen() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RegisterScreen(
+          controller: widget.controller,
+          initialRole: _selectedRole,
+        ),
+      ),
+    );
   }
 
   InputDecoration _fieldDecoration({
@@ -130,7 +142,6 @@ class _LoginScreenState extends State<LoginScreen> {
         hint: hint,
         icon: Icons.lock_outline,
         suffix: IconButton(
-          tooltip: _obscurePin ? 'Şifreyi göster' : 'Şifreyi gizle',
           onPressed: () => setState(() => _obscurePin = !_obscurePin),
           icon: Icon(
             _obscurePin
@@ -151,7 +162,7 @@ class _LoginScreenState extends State<LoginScreen> {
         textCapitalization: TextCapitalization.characters,
         textInputAction: TextInputAction.next,
         decoration: _fieldDecoration(
-          label: 'Servis plakası',
+          label: 'Plaka veya Telefon',
           hint: '27 S 1042',
           icon: Icons.directions_bus_rounded,
         ),
@@ -170,11 +181,13 @@ class _LoginScreenState extends State<LoginScreen> {
       TextField(
         key: const Key('parent_student_code_field'),
         controller: _parentIdController,
-        keyboardType: TextInputType.number,
+        keyboardType: TextInputType.phone,
         textInputAction: TextInputAction.next,
         decoration: _fieldDecoration(
-          label: 'Öğrenci numarası',
-          hint: 'Örn: 1001',
+          label: _isActivationMode
+              ? 'Öğrenci Numarası'
+              : 'Telefon veya Öğrenci No',
+          hint: _isActivationMode ? '1001' : '0532 100 10 01',
           icon: Icons.badge_outlined,
         ),
       ),
@@ -186,7 +199,7 @@ class _LoginScreenState extends State<LoginScreen> {
           keyboardType: TextInputType.phone,
           textInputAction: TextInputAction.next,
           decoration: _fieldDecoration(
-            label: 'Okula kayıtlı veli telefonu',
+            label: 'Kayıtlı Veli Telefonu',
             hint: '0532 100 10 01',
             icon: Icons.phone_outlined,
           ),
@@ -196,8 +209,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _pinField(
         fieldKey: const Key('parent_pin_field'),
         controller: _parentPinController,
-        label: _isActivationMode ? 'Yeni şifre belirleyin' : 'Şifre',
-        hint: _isActivationMode ? 'En az 4 hane' : null,
+        label: _isActivationMode ? 'Yeni Şifre' : 'Şifre',
       ),
     ];
   }
@@ -212,7 +224,6 @@ class _LoginScreenState extends State<LoginScreen> {
         border: Border.all(color: AppTheme.emergencyRed.withValues(alpha: 0.4)),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Icon(
             Icons.error_outline_rounded,
@@ -244,7 +255,7 @@ class _LoginScreenState extends State<LoginScreen> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 420),
               child: Column(
@@ -252,15 +263,15 @@ class _LoginScreenState extends State<LoginScreen> {
                 children: [
                   Center(
                     child: Container(
-                      width: 84,
-                      height: 84,
+                      width: 78,
+                      height: 78,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(22),
                         boxShadow: [
                           BoxShadow(
-                            color: AppTheme.primaryDark.withValues(alpha: 0.25),
-                            blurRadius: 18,
-                            offset: const Offset(0, 8),
+                            color: AppTheme.primaryDark.withValues(alpha: 0.22),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
                           ),
                         ],
                       ),
@@ -273,28 +284,18 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   const Text(
                     'GüvenServis',
                     textAlign: TextAlign.center,
                     style: TextStyle(
-                      fontSize: 25,
+                      fontSize: 24,
                       fontWeight: FontWeight.w800,
                       color: AppTheme.textPrimary,
-                      letterSpacing: -0.4,
+                      letterSpacing: -0.3,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Okul servisinizi tek ekrandan takip edin',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: AppTheme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 20),
                   Container(
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
@@ -325,45 +326,25 @@ class _LoginScreenState extends State<LoginScreen> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   Card(
                     child: Padding(
-                      padding: const EdgeInsets.all(20),
+                      padding: const EdgeInsets.all(18),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          if (!isDriver && _isActivationMode) ...[
-                            const Text(
-                              'Hesabınızı etkinleştirin',
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                                color: AppTheme.textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            const Text(
-                              'Öğrenci numaranızı ve okula kayıtlı telefonunuzu girin, kendi şifrenizi belirleyin.',
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: AppTheme.textSecondary,
-                                height: 1.35,
-                              ),
-                            ),
-                            const SizedBox(height: 14),
-                          ],
                           ...(isDriver ? _driverFields() : _parentFields()),
                           if (_formError != null) ...[
-                            const SizedBox(height: 14),
+                            const SizedBox(height: 12),
                             _errorBanner(_formError!),
                           ],
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 16),
                           FilledButton(
                             key: const Key('login_submit_button'),
-                            onPressed: _submit,
+                            onPressed: _isSubmitting ? null : _submit,
                             child: Text(
                               !isDriver && _isActivationMode
-                                  ? 'Etkinleştir ve Giriş Yap'
+                                  ? 'Şifre Belirle ve Giriş Yap'
                                   : 'Giriş Yap',
                             ),
                           ),
@@ -376,40 +357,82 @@ class _LoginScreenState extends State<LoginScreen> {
                               }),
                               child: Text(
                                 _isActivationMode
-                                    ? 'Zaten şifrem var, giriş yap'
-                                    : 'İlk kez mi giriyorsunuz? Hesabımı etkinleştir',
+                                    ? 'Şifremle Giriş Yap'
+                                    : 'Okul Ataması İlk Şifre',
                               ),
                             ),
                         ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 4,
-                    children: [
-                      const Text(
-                        'Sunum için',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: AppTheme.textSecondary,
+                  const SizedBox(height: 12),
+                  Card(
+                    color: Colors.white,
+                    child: InkWell(
+                      key: const Key('open_register_screen_button'),
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: _openRegisterScreen,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.person_add_alt_1_rounded,
+                              color: AppTheme.primaryBlue,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                isDriver
+                                    ? 'Yeni Servis Hesabı Oluştur'
+                                    : 'Davet Kodu ile Veli Kaydı',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.textPrimary,
+                                ),
+                              ),
+                            ),
+                            const Text(
+                              'Kayıt Ol',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.primaryBlue,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.arrow_forward_rounded,
+                              size: 16,
+                              color: AppTheme.primaryBlue,
+                            ),
+                          ],
                         ),
                       ),
-                      TextButton(
-                        key: const Key('quick_demo_driver'),
-                        onPressed: _quickDemoDriver,
-                        child: const Text('Şoför demosu'),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          key: const Key('quick_demo_driver'),
+                          onPressed: _quickDemoDriver,
+                          child: const Text('Şoför Demo'),
+                        ),
                       ),
-                      const Text(
-                        '•',
-                        style: TextStyle(color: AppTheme.textSecondary),
-                      ),
-                      TextButton(
-                        key: const Key('quick_demo_parent'),
-                        onPressed: _quickDemoParent,
-                        child: const Text('Veli demosu'),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: OutlinedButton(
+                          key: const Key('quick_demo_parent'),
+                          onPressed: _quickDemoParent,
+                          child: const Text('Veli Demo'),
+                        ),
                       ),
                     ],
                   ),
@@ -460,8 +483,6 @@ class _RoleTabButton extends StatelessWidget {
               const SizedBox(width: 6),
               Text(
                 label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,

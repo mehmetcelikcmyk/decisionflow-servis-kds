@@ -147,12 +147,95 @@ class DriverProfileModel {
     required this.plate,
     required this.phone,
     required this.schoolPhone,
+    this.serviceId = 1,
+    this.inviteCode = 'GS-2742',
   });
 
   final String name;
   final String plate;
   final String phone;
   final String schoolPhone;
+  final int serviceId;
+  final String inviteCode;
+
+  DriverProfileModel copyWith({
+    String? name,
+    String? plate,
+    String? phone,
+    String? schoolPhone,
+    int? serviceId,
+    String? inviteCode,
+  }) {
+    return DriverProfileModel(
+      name: name ?? this.name,
+      plate: plate ?? this.plate,
+      phone: phone ?? this.phone,
+      schoolPhone: schoolPhone ?? this.schoolPhone,
+      serviceId: serviceId ?? this.serviceId,
+      inviteCode: inviteCode ?? this.inviteCode,
+    );
+  }
+}
+
+class LiveServiceSnapshot {
+  const LiveServiceSnapshot({
+    required this.serviceId,
+    required this.inviteCode,
+    required this.driverName,
+    required this.plate,
+    required this.driverPhone,
+    required this.schoolPhone,
+    required this.capacity,
+    required this.school,
+    required this.busLocation,
+    this.gpsAccuracy,
+    this.gpsSpeedKmh,
+    this.gpsUpdatedAt,
+    this.isTripActive = false,
+    this.students = const [],
+    this.notifications = const [],
+  });
+
+  final int serviceId;
+  final String inviteCode;
+  final String driverName;
+  final String plate;
+  final String driverPhone;
+  final String schoolPhone;
+  final int capacity;
+  final SchoolModel school;
+  final GeoPointModel busLocation;
+  final double? gpsAccuracy;
+  final double? gpsSpeedKmh;
+  final String? gpsUpdatedAt;
+  final bool isTripActive;
+  final List<StudentModel> students;
+  final List<NotificationItemModel> notifications;
+
+  factory LiveServiceSnapshot.fromServiceJson(
+    Map<String, dynamic> svc, {
+    List<StudentModel> students = const [],
+    List<NotificationItemModel> notifications = const [],
+  }) {
+    return LiveServiceSnapshot(
+      serviceId: (svc['id'] as num?)?.toInt() ?? 1,
+      inviteCode: (svc['invite_code'] as String?) ?? 'GS-2742',
+      driverName: (svc['driver_name'] as String?) ?? 'Mehmet Kaya',
+      plate: (svc['plate'] as String?) ?? '27 S 1042',
+      driverPhone: (svc['driver_phone'] as String?) ?? '0532 410 27 00',
+      schoolPhone: (svc['school_phone'] as String?) ?? '0342 321 45 00',
+      capacity: (svc['capacity'] as num?)?.toInt() ?? 16,
+      school: SchoolModel.fromJson(svc['school'] as Map<String, dynamic>),
+      busLocation:
+          GeoPointModel.fromJson(svc['bus_location'] as Map<String, dynamic>),
+      gpsAccuracy: (svc['gps_accuracy'] as num?)?.toDouble(),
+      gpsSpeedKmh: (svc['gps_speed_kmh'] as num?)?.toDouble(),
+      gpsUpdatedAt: svc['gps_updated_at'] as String?,
+      isTripActive: (svc['is_trip_active'] as bool?) ?? false,
+      students: students,
+      notifications: notifications,
+    );
+  }
 }
 
 class StudentModel {
@@ -210,6 +293,10 @@ class StudentModel {
       healthTags.isNotEmpty || healthNote.trim().isNotEmpty;
 
   StudentModel copyWith({
+    String? name,
+    String? stopName,
+    double? lat,
+    double? lng,
     bool? attending,
     String? customStudentCode,
     String? parentName,
@@ -227,10 +314,10 @@ class StudentModel {
   }) {
     return StudentModel(
       id: id,
-      name: name,
-      stopName: stopName,
-      lat: lat,
-      lng: lng,
+      name: name ?? this.name,
+      stopName: stopName ?? this.stopName,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
       attending: attending ?? this.attending,
       customStudentCode: customStudentCode ?? this.customStudentCode,
       parentName: parentName ?? this.parentName,
@@ -250,7 +337,6 @@ class StudentModel {
 
   factory StudentModel.fromJson(Map<String, dynamic> json) {
     final id = (json['id'] as num).toInt();
-    // Gerçekçi demo için 1 ve 2 nolu öğrencilere varsayılan sağlık kartı tanımla
     final defaultBlood = id == 1
         ? 'A Rh+'
         : (id == 2 ? '0 Rh+' : 'B Rh+');
@@ -258,8 +344,8 @@ class StudentModel {
         ? const ['Alerji']
         : (id == 2 ? const ['Astım'] : const <String>[]);
     final defaultNote = id == 1
-        ? 'Fıstık alerjisi • Çantasında EpiPen bulunuyor'
-        : (id == 2 ? 'Hafif astım • İnhaler sprey yanında' : '');
+        ? 'Fıstık alerjisi, çantasında EpiPen bulunuyor'
+        : (id == 2 ? 'Hafif astım, inhaler sprey yanında' : '');
     final defaultEmergencyPhone =
         '0533 210 10 ${id.toString().padLeft(2, '0')}';
 
@@ -270,6 +356,11 @@ class StudentModel {
       lat: (json['lat'] as num).toDouble(),
       lng: (json['lng'] as num).toDouble(),
       attending: (json['attending'] as bool?) ?? true,
+      customStudentCode: json['student_code'] as String?,
+      parentName: json['parent_name'] as String?,
+      customParentPhone: json['parent_phone'] as String?,
+      boarded: (json['boarded'] as bool?) ?? false,
+      boardedTime: json['boarded_time'] as String?,
       bloodType: (json['blood_type'] as String?) ?? defaultBlood,
       healthTags: (json['health_tags'] as List<dynamic>?)
               ?.map((e) => e.toString())
@@ -288,6 +379,15 @@ class StudentModel {
         'lat': lat,
         'lng': lng,
         'attending': attending,
+        'student_code': studentCode,
+        'parent_name': parentName,
+        'parent_phone': parentPhone,
+        'boarded': boarded,
+        'boarded_time': boardedTime,
+        'blood_type': bloodType,
+        'health_tags': healthTags,
+        'health_note': healthNote,
+        'emergency_contact_phone': emergencyContactPhone,
       };
 }
 

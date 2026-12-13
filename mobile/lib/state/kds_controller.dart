@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 
@@ -26,13 +29,32 @@ class KdsController extends ChangeNotifier {
   UserRole? currentRole;
   int? loggedInStudentId;
   final Map<String, String> _activatedParentPasswords = {};
+  final Map<String, String> _registeredDriverPins = {
+    '27S1042': '1234',
+    'SOFOR1': '1234',
+    'SOFOR': '1234',
+  };
 
-  final DriverProfileModel driverProfile = const DriverProfileModel(
+  DriverProfileModel driverProfile = const DriverProfileModel(
     name: 'Mehmet Kaya',
     plate: '27 S 1042',
     phone: '0532 410 27 00',
     schoolPhone: '0342 321 45 00',
+    serviceId: 1,
+    inviteCode: 'GS-2742',
   );
+
+  // Canli Telefon GPS ve Veli Canli Takip Durumu
+  StreamSubscription<Position>? _gpsSubscription;
+  Timer? _parentLivePollTimer;
+  bool isLiveGpsEnabled = false;
+  GeoPointModel? deviceGpsLocation;
+  double? deviceGpsAccuracyMeters;
+  String? lastGpsUpdatedAt;
+  GeoPointModel? _lastRoutedGpsPoint;
+
+  String get serviceInviteCode => driverProfile.inviteCode;
+  int get activeServiceId => driverProfile.serviceId;
 
   int currentTabIndex = 0;
   int parentTabIndex = 0;
@@ -486,7 +508,54 @@ class KdsController extends ChangeNotifier {
     }).toList();
   }
 
-  /// Şoför girişi (plaka, otobüs kapasitesi ve gerçek hedef okul seçimi ile).
+  @override
+  void dispose() {
+    _gpsSubscription?.cancel();
+    _parentLivePollTimer?.cancel();
+    super.dispose();
+  }
+
+  void _applyServiceSnapshot(
+    LiveServiceSnapshot snap, {
+    bool updateStudents = true,
+  }) {
+    driverProfile = driverProfile.copyWith(
+      serviceId: snap.serviceId,
+      inviteCode: snap.inviteCode,
+      name: snap.driverName,
+      plate: snap.plate,
+      phone: snap.driverPhone,
+      schoolPhone: snap.schoolPhone,
+    );
+    busCapacity = snap.capacity;
+    school = snap.school;
+    busLocation = snap.busLocation;
+    if (snap.gpsAccuracy != null) {
+      deviceGpsAccuracyMeters = snap.gpsAccuracy;
+    }
+    if (snap.gpsUpdatedAt != null) {
+      lastGpsUpdatedAt = snap.gpsUpdatedAt;
+    }
+    isTripStarted = snap.isTripActive;
+    if (updateStudents && snap.students.isNotEmpty) {
+      students = snap.students;
+      final todayKey = dateKey(selectedDate);
+      _attendanceByDate[todayKey] = {
+        for (final s in students)
+          s.id: StudentDayStatus(
+            attending: s.attending,
+            absenceScope: s.absenceScope,
+            boarded: s.boarded,
+            boardedTime: s.boardedTime,
+          ),
+      };
+    }
+    if (snap.notifications.isNotEmpty) {
+      notifications = snap.notifications;
+    }
+  }
+
+  /// Şoför girişi (senkron yerel doğrulama + arka planda canlı sunucu eşitleme).
   String? loginAsDriver({
     required String plateOrCode,
     required String pin,
@@ -494,12 +563,21 @@ class KdsController extends ChangeNotifier {
     SchoolModel? targetSchool,
   }) {
     final normalized = plateOrCode.replaceAll(' ', '').toUpperCase();
-    final validCodes = {'27S1042', 'SOFOR1', 'SOFOR'};
-    if (!validCodes.contains(normalized)) {
-      return 'Bu plaka veya şoför kodu sistemde kayıtlı değil. (Demo: 27 S 1042)';
+    final digits = _digitsOnly(plateOrCode);
+    final driverPhoneDigits = _digitsOnly(driverProfile.phone);
+
+    final matchedPin = _registeredDriverPins[normalized] ??
+        (digits.isNotEmpty && digits == driverPhoneDigits
+            ? (_registeredDriverPins[
+                    driverProfile.plate.replaceAll(' ', '').toUpperCase()] ??
+                '1234')
+            : null);
+
+    if (matchedPin == null) {
+      return 'Bu plaka veya telefon sistemde kayıtlı değil.';
     }
-    if (pin.trim() != '1234') {
-      return 'Şifre hatalı. Lütfen tekrar deneyin. (Demo şifre: 1234)';
+    if (pin.trim() != matchedPin) {
+      return 'Şifre hatalı.';
     }
     if (capacity != null && capacity >= 4 && capacity <= 55) {
       busCapacity = capacity;
@@ -512,24 +590,243 @@ class KdsController extends ChangeNotifier {
       school = targetSchool;
     }
 
+    _stopParentLiveSync();
     currentRole = UserRole.driver;
     loggedInStudentId = null;
     currentTabIndex = 0;
     notifyListeners();
 
     if (schoolChanged) {
-      // Seçilen gerçek okul için sokak bazlı rotayı arka planda yenile
       applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
     }
     return null;
   }
 
+  /// Canlı sunucu destekli şoför girişi.
+  Future<String?> loginDriverAccount({
+    required String plateOrPhone,
+    required String pin,
+  }) async {
+    if (useLiveBackend && isConnectedToBackend) {
+      final remote = await _api.loginDriverRemote(
+        plateOrPhone: plateOrPhone,
+        pin: pin,
+      );
+      if (remote != null) {
+        _applyServiceSnapshot(remote);
+        _registeredDriverPins[
+                remote.plate.replaceAll(' ', '').toUpperCase()] =
+            pin.trim();
+        _stopParentLiveSync();
+        currentRole = UserRole.driver;
+        loggedInStudentId = null;
+        currentTabIndex = 0;
+        notifyListeners();
+        await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+        return null;
+      }
+    }
+    return loginAsDriver(plateOrCode: plateOrPhone, pin: pin);
+  }
+
+  /// Yeni şoför ve servis hesabı oluşturur, davet kodu üretir ve oturum açar.
+  Future<String?> registerDriverAccount({
+    required String driverName,
+    required String plate,
+    required String driverPhone,
+    required String pin,
+    required int capacity,
+    required SchoolModel targetSchool,
+  }) async {
+    final cleanName = driverName.trim();
+    final cleanPlate = plate.trim().toUpperCase();
+    final cleanPhone = driverPhone.trim();
+    final cleanPin = pin.trim();
+    if (cleanName.length < 2 || cleanPlate.length < 4 || cleanPhone.length < 7) {
+      return 'Ad, plaka ve telefon alanlarını eksiksiz doldurun.';
+    }
+    if (cleanPin.length < 4) {
+      return 'En az 4 haneli bir şifre belirleyin.';
+    }
+
+    final remote = await _api.registerDriverRemote(
+      driverName: cleanName,
+      plate: cleanPlate,
+      driverPhone: cleanPhone,
+      pin: cleanPin,
+      capacity: capacity,
+      school: targetSchool,
+    );
+
+    final normPlate = cleanPlate.replaceAll(' ', '');
+    _registeredDriverPins[normPlate] = cleanPin;
+
+    if (remote != null) {
+      _applyServiceSnapshot(remote, updateStudents: true);
+      if (remote.students.isEmpty) {
+        students = const [];
+        activeRoute = null;
+      }
+    } else {
+      final codeNum = 1000 + (DateTime.now().millisecondsSinceEpoch % 9000);
+      driverProfile = DriverProfileModel(
+        name: cleanName,
+        plate: cleanPlate,
+        phone: cleanPhone,
+        schoolPhone: driverProfile.schoolPhone,
+        serviceId: driverProfile.serviceId + 1,
+        inviteCode: 'GS-$codeNum',
+      );
+      busCapacity = capacity.clamp(4, 55);
+      school = targetSchool;
+    }
+
+    _stopParentLiveSync();
+    currentRole = UserRole.driver;
+    loggedInStudentId = null;
+    currentTabIndex = 0;
+    notifyListeners();
+    if (students.isNotEmpty) {
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    }
+    return null;
+  }
+
+  /// Davet koduna ait servis ve okul bilgisini doğrular.
+  Future<({String plate, String schoolName})?> lookupInviteCode(
+    String code,
+  ) async {
+    final norm = code.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+    if (norm.isEmpty) return null;
+    final remote = await _api.lookupInviteCodeRemote(code);
+    if (remote != null) {
+      return (plate: remote.plate, schoolName: remote.school.name);
+    }
+    final localNorm =
+        serviceInviteCode.replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toUpperCase();
+    if (norm == localNorm || norm == 'GS2742') {
+      return (plate: driverProfile.plate, schoolName: school.name);
+    }
+    return null;
+  }
+
+  /// Veli servis davet kodu ve harita/GPS ev durağı ile kayıt olur, öğrenci otomatik servise atanır.
+  Future<String?> registerParentWithInviteCode({
+    required String inviteCode,
+    required String studentName,
+    required String parentName,
+    required String parentPhone,
+    required String pin,
+    required String stopName,
+    required double lat,
+    required double lng,
+    String bloodType = 'A Rh+',
+    List<String> healthTags = const [],
+    String healthNote = '',
+  }) async {
+    if (studentName.trim().length < 2 || stopName.trim().length < 2) {
+      return 'Öğrenci adı ve ev durağı bilgisi zorunludur.';
+    }
+    if (_digitsOnly(parentPhone).length < 7) {
+      return 'Geçerli bir cep telefonu numarası girin.';
+    }
+    if (pin.trim().length < 4) {
+      return 'En az 4 haneli bir şifre belirleyin.';
+    }
+
+    final remote = await _api.registerParentRemote(
+      inviteCode: inviteCode,
+      studentName: studentName.trim(),
+      parentName: parentName.trim(),
+      parentPhone: parentPhone.trim(),
+      pin: pin.trim(),
+      stopName: stopName.trim(),
+      lat: lat,
+      lng: lng,
+      bloodType: bloodType,
+      healthTags: healthTags,
+      healthNote: healthNote,
+    );
+
+    if (remote != null) {
+      _applyServiceSnapshot(remote.service, updateStudents: false);
+      final exists = students.any((s) => s.id == remote.student.id);
+      students = exists
+          ? students
+              .map((s) => s.id == remote.student.id ? remote.student : s)
+              .toList()
+          : [...students, remote.student];
+      _activatedParentPasswords[remote.student.studentCode] = pin.trim();
+      currentRole = UserRole.parent;
+      loggedInStudentId = remote.student.id;
+      parentTabIndex = 0;
+      notifyListeners();
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+      _startParentLiveSync();
+      return null;
+    }
+
+    // Yerel davet kodu dogrulamasi
+    final matched = await lookupInviteCode(inviteCode);
+    if (matched == null) {
+      return 'Servis davet kodu geçersiz. Şoförünüzden güncel kodu alın.';
+    }
+    if (students.length >= busCapacity) {
+      return 'Bu servisin koltuk kapasitesi dolu.';
+    }
+
+    final err = await addStudent(
+      name: studentName.trim(),
+      stopName: stopName.trim(),
+      lat: lat,
+      lng: lng,
+      parentName: parentName.trim(),
+      parentPhone: parentPhone.trim(),
+      bloodType: bloodType,
+      healthTags: healthTags,
+      healthNote: healthNote,
+      parentPin: pin.trim(),
+    );
+    if (err != null) return err;
+
+    final created = students.last;
+    _activatedParentPasswords[created.studentCode] = pin.trim();
+    currentRole = UserRole.parent;
+    loggedInStudentId = created.id;
+    parentTabIndex = 0;
+    notifyListeners();
+    _startParentLiveSync();
+    return null;
+  }
+
+  /// Şoför profil bilgilerini günceller.
+  Future<void> updateDriverProfile({
+    String? name,
+    String? phone,
+    String? schoolPhone,
+  }) async {
+    driverProfile = driverProfile.copyWith(
+      name: name?.trim().isNotEmpty == true ? name!.trim() : null,
+      phone: phone?.trim().isNotEmpty == true ? phone!.trim() : null,
+      schoolPhone:
+          schoolPhone?.trim().isNotEmpty == true ? schoolPhone!.trim() : null,
+    );
+    notifyListeners();
+    await _api.updateServiceSettingsRemote(activeServiceId, {
+      if (name != null) 'driver_name': driverProfile.name,
+      if (phone != null) 'driver_phone': driverProfile.phone,
+      if (schoolPhone != null) 'school_phone': driverProfile.schoolPhone,
+    });
+  }
+
   /// Otobüs kapasitesini günceller.
   void updateBusCapacity(int capacity) {
-    final clamped = capacity.clamp(4, 55);
+    final minCap = math.max(4, students.length);
+    final clamped = capacity.clamp(minCap, 55);
     if (clamped == busCapacity) return;
     busCapacity = clamped;
     notifyListeners();
+    _api.updateServiceSettingsRemote(activeServiceId, {'capacity': busCapacity});
   }
 
   /// Hedef okulu günceller ve yeni gerçek okul rotasını hesaplar.
@@ -541,11 +838,13 @@ class KdsController extends ChangeNotifier {
     }
     school = targetSchool;
     notifyListeners();
+    await _api.updateServiceSettingsRemote(activeServiceId, {
+      'school': targetSchool.toJson(),
+    });
     await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
   }
 
-  /// Servis listesine yeni öğrenci ekler ve gerçek yol rotasını günceller.
-  /// Kapasite doluysa veya zorunlu alanlar boşsa hata mesajı döndürür.
+  /// Servis listesine yeni öğrenci ekler/atar ve gerçek yol rotasını günceller.
   Future<String?> addStudent({
     required String name,
     required String stopName,
@@ -554,6 +853,10 @@ class KdsController extends ChangeNotifier {
     String parentName = '',
     String parentPhone = '',
     String studentCode = '',
+    String bloodType = 'A Rh+',
+    List<String> healthTags = const [],
+    String healthNote = '',
+    String parentPin = '1234',
   }) async {
     final cleanName = name.trim();
     final cleanStop = stopName.trim();
@@ -562,50 +865,103 @@ class KdsController extends ChangeNotifier {
     final cleanStudentCode = studentCode.trim();
 
     if (cleanName.isEmpty || cleanStop.isEmpty) {
-      return 'Lütfen öğrenci adı ve durak adını girin.';
+      return 'Öğrenci adı ve durak adını girin.';
     }
     if (students.length >= busCapacity) {
-      return 'Otobüs kapasitesi dolu ($busCapacity kişilik). '
-          'Yeni öğrenci eklemek için kapasiteyi artırın veya mevcut bir öğrenciyi çıkarın.';
+      return 'Otobüs kapasitesi dolu ($busCapacity kişilik).';
     }
+
+    final remoteCreated = await _api.createStudentRemote(
+      name: cleanName,
+      stopName: cleanStop,
+      lat: lat,
+      lng: lng,
+      parentName: cleanParentName,
+      parentPhone: cleanParentPhone,
+      studentCode: cleanStudentCode,
+      parentPin: parentPin,
+      serviceId: activeServiceId,
+    );
 
     var nextId = 1;
     for (final s in students) {
       if (s.id >= nextId) nextId = s.id + 1;
     }
 
-    final newStudent = StudentModel(
-      id: nextId,
-      name: cleanName,
-      stopName: cleanStop,
-      lat: lat,
-      lng: lng,
-      attending: true,
-      customStudentCode: cleanStudentCode.isNotEmpty ? cleanStudentCode : null,
-      parentName: cleanParentName.isNotEmpty ? cleanParentName : null,
-      customParentPhone: cleanParentPhone.isNotEmpty ? cleanParentPhone : null,
-      emergencyContactPhone: cleanParentPhone,
-    );
+    final newStudent = remoteCreated ??
+        StudentModel(
+          id: nextId,
+          name: cleanName,
+          stopName: cleanStop,
+          lat: lat,
+          lng: lng,
+          attending: true,
+          customStudentCode:
+              cleanStudentCode.isNotEmpty ? cleanStudentCode : null,
+          parentName: cleanParentName.isNotEmpty ? cleanParentName : null,
+          customParentPhone:
+              cleanParentPhone.isNotEmpty ? cleanParentPhone : null,
+          emergencyContactPhone: cleanParentPhone,
+          bloodType: bloodType,
+          healthTags: healthTags,
+          healthNote: healthNote,
+        );
+
+    if (parentPin.trim().isNotEmpty) {
+      _activatedParentPasswords[newStudent.studentCode] = parentPin.trim();
+    }
 
     students = [...students, newStudent];
     final key = dateKey(selectedDate);
     final dayMap = _attendanceByDate.putIfAbsent(key, () => {});
-    dayMap[nextId] = const StudentDayStatus(attending: true);
+    dayMap[newStudent.id] = const StudentDayStatus(attending: true);
     isTripCancelled = false;
     notifyListeners();
 
-    final parentInfo = cleanParentName.isNotEmpty || cleanParentPhone.isNotEmpty
-        ? ' • Veli: ${cleanParentName.isNotEmpty ? cleanParentName : '-'} ${cleanParentPhone.isNotEmpty ? '($cleanParentPhone)' : ''}'
-        : '';
     await _recordNotification(
       target: 'okul_yonetimi',
       category: 'rota_degisimi',
-      message:
-          '$cleanName ($cleanStop, No: ${newStudent.studentCode}$parentInfo) servis öğrenci listesine eklendi.',
+      studentId: newStudent.id,
+      message: '$cleanName, $cleanStop durağı ile servise atandı.',
     );
 
     await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
     return null;
+  }
+
+  /// Öğrencinin ev durağı konumunu günceller ve rotayı yeniden optimize eder.
+  Future<void> updateStudentStopLocation({
+    required int studentId,
+    required String stopName,
+    required double lat,
+    required double lng,
+  }) async {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return;
+    final cleanStop = stopName.trim().isEmpty
+        ? students[idx].stopName
+        : stopName.trim();
+    final updated = List<StudentModel>.from(students);
+    updated[idx] = updated[idx].copyWith(
+      stopName: cleanStop,
+      lat: lat,
+      lng: lng,
+    );
+    students = updated;
+    notifyListeners();
+
+    await _api.updateStudentRemote(studentId, {
+      'stop_name': cleanStop,
+      'lat': lat,
+      'lng': lng,
+    });
+    await _recordNotification(
+      target: 'okul_yonetimi',
+      category: 'rota_degisimi',
+      studentId: studentId,
+      message: '${updated[idx].name} ev durağı $cleanStop olarak güncellendi.',
+    );
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
   }
 
   /// Öğrenciyi servis listesinden tamamen çıkarır ve daha kısa güzergahı hesaplar.
@@ -620,6 +976,7 @@ class KdsController extends ChangeNotifier {
     }
     _syncBusLocationToBoardedProgress();
     notifyListeners();
+    await _api.deleteStudentRemote(studentId);
 
     await _recordNotification(
       target: 'okul_yonetimi',
@@ -631,26 +988,53 @@ class KdsController extends ChangeNotifier {
     await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
   }
 
-  /// Veli/Öğrenci girişi — yalnızca okul yönetiminin kaydettiği öğrenciler girebilir.
+  /// Veli/Öğrenci girişi.
   String? loginAsParent({
     required String studentCodeOrPhone,
     required String pin,
   }) {
     final student = _findRegisteredStudent(studentCodeOrPhone);
     if (student == null) {
-      return 'Bu öğrenci numarası veya telefon servis sisteminde kayıtlı değil. '
-          'Sadece okul yönetiminin kaydettiği öğrenciler giriş yapabilir.';
+      return 'Öğrenci numarası veya telefon kayıtlı değil.';
     }
     final expectedPin =
         _activatedParentPasswords[student.studentCode] ?? '1234';
     if (pin.trim() != expectedPin) {
-      return 'Şifre hatalı. İlk kez giriyorsanız "İlk Giriş Doğrula" sekmesinden şifre belirleyebilirsiniz.';
+      return 'Şifre hatalı.';
     }
     currentRole = UserRole.parent;
     loggedInStudentId = student.id;
     parentTabIndex = 0;
     notifyListeners();
+    _startParentLiveSync();
     return null;
+  }
+
+  /// Canlı sunucu destekli veli girişi.
+  Future<String?> loginParentAccount({
+    required String phoneOrCode,
+    required String pin,
+  }) async {
+    if (useLiveBackend && isConnectedToBackend) {
+      final remote = await _api.loginParentRemote(
+        phoneOrCode: phoneOrCode,
+        pin: pin,
+      );
+      if (remote != null) {
+        _applyServiceSnapshot(remote.service, updateStudents: false);
+        final exists = students.any((s) => s.id == remote.student.id);
+        if (!exists) {
+          students = [...students, remote.student];
+        }
+        currentRole = UserRole.parent;
+        loggedInStudentId = remote.student.id;
+        parentTabIndex = 0;
+        notifyListeners();
+        _startParentLiveSync();
+        return null;
+      }
+    }
+    return loginAsParent(studentCodeOrPhone: phoneOrCode, pin: pin);
   }
 
   /// Kapalı sistem hesap doğrulama.
@@ -687,9 +1071,9 @@ class KdsController extends ChangeNotifier {
     return null;
   }
 
-  /// Telefonun gercek GPS sensorunden konumu alir, servis aracini o noktaya
-  /// tasir ve rotayi yeni baslangic noktasina gore gunceller.
-  Future<String?> updateBusLocationFromGps() async {
+  /// Telefonun gercek GPS sensorunden taze yuksek dogruluklu konum okur ve
+  /// surekli canli GPS akisini baslatip sunucuya gonderir.
+  Future<String?> updateBusLocationFromGps({bool startStream = true}) async {
     try {
       final serviceEnabled = await Geolocator.isLocationServiceEnabled();
       if (!serviceEnabled) {
@@ -705,24 +1089,184 @@ class KdsController extends ChangeNotifier {
         return 'Konum izni verilmedi.';
       }
 
-      final pos = await Geolocator.getLastKnownPosition() ??
-          await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.medium,
-              timeLimit: Duration(seconds: 10),
-            ),
-          );
+      // Bayat getLastKnownPosition yerine dogrudan taze yuksek dogruluklu GPS al!
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
 
-      busLocation = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
-      notifyListeners();
-      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+      await _handleFreshGpsPosition(pos, forceRouteRefresh: true);
+      if (startStream) {
+        startLiveGpsStream();
+      }
       return null;
     } catch (_) {
-      return 'Konum alınamadı. Mevcut servis konumu korunuyor.';
+      return 'GPS sinyali alınamadı. Açık alanda tekrar deneyin.';
+    }
+  }
+
+  /// Herhangi bir form veya harita secici icin cihazin anlik taze GPS noktasini dondurur.
+  Future<({GeoPointModel point, double accuracy})?> readSingleFreshGps() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return null;
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied ||
+          perm == LocationPermission.deniedForever) {
+        return null;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+      final pt = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
+      deviceGpsLocation = pt;
+      deviceGpsAccuracyMeters = pos.accuracy;
+      notifyListeners();
+      return (point: pt, accuracy: pos.accuracy);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void startLiveGpsStream() {
+    if (_gpsSubscription != null) {
+      isLiveGpsEnabled = true;
+      notifyListeners();
+      return;
+    }
+    isLiveGpsEnabled = true;
+    notifyListeners();
+
+    _gpsSubscription = Geolocator.getPositionStream(
+      locationSettings: const LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 6,
+      ),
+    ).listen(
+      (pos) {
+        _handleFreshGpsPosition(pos, forceRouteRefresh: false);
+      },
+      onError: (_) {
+        stopLiveGpsStream();
+      },
+    );
+  }
+
+  void stopLiveGpsStream() {
+    _gpsSubscription?.cancel();
+    _gpsSubscription = null;
+    isLiveGpsEnabled = false;
+    notifyListeners();
+  }
+
+  /// Gaziantep disinda test yapilirken tek tusla pilot baslangic noktasina doner.
+  Future<void> resetToPilotBusLocation() async {
+    stopLiveGpsStream();
+    deviceGpsLocation = null;
+    busLocation = _initialBusLocation;
+    notifyListeners();
+    await _api.pushBusGpsLocation(
+      serviceId: activeServiceId,
+      lat: busLocation.lat,
+      lng: busLocation.lng,
+      isTripActive: isTripStarted,
+    );
+    await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+  }
+
+  Future<void> _handleFreshGpsPosition(
+    Position pos, {
+    required bool forceRouteRefresh,
+  }) async {
+    final point = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
+    deviceGpsLocation = point;
+    deviceGpsAccuracyMeters = pos.accuracy;
+    final now = DateTime.now();
+    lastGpsUpdatedAt =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
+    busLocation = point;
+    notifyListeners();
+
+    final speedKmh = pos.speed > 0 ? pos.speed * 3.6 : null;
+    await _api.pushBusGpsLocation(
+      serviceId: activeServiceId,
+      lat: point.lat,
+      lng: point.lng,
+      accuracy: pos.accuracy,
+      speedKmh: speedKmh,
+      isTripActive: isTripStarted,
+    );
+
+    final movedEnough = _lastRoutedGpsPoint == null ||
+        Geolocator.distanceBetween(
+              _lastRoutedGpsPoint!.lat,
+              _lastRoutedGpsPoint!.lng,
+              point.lat,
+              point.lng,
+            ) >=
+            65.0;
+
+    if (forceRouteRefresh || movedEnough) {
+      _lastRoutedGpsPoint = point;
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+    }
+  }
+
+  void _startParentLiveSync() {
+    _parentLivePollTimer?.cancel();
+    if (!useLiveBackend || !isConnectedToBackend) return;
+    refreshLiveServiceForParent();
+    _parentLivePollTimer = Timer.periodic(
+      const Duration(seconds: 4),
+      (_) => refreshLiveServiceForParent(),
+    );
+  }
+
+  void _stopParentLiveSync() {
+    _parentLivePollTimer?.cancel();
+    _parentLivePollTimer = null;
+  }
+
+  /// Veli ekranindayken sunucudan servisin gercek canli GPS konumunu ve durak durumunu ceker.
+  Future<void> refreshLiveServiceForParent() async {
+    final snap = await _api.fetchLiveServiceState(activeServiceId);
+    if (snap == null) return;
+    final prevLat = busLocation.lat;
+    final prevLng = busLocation.lng;
+    _applyServiceSnapshot(snap, updateStudents: true);
+    notifyListeners();
+
+    if ((prevLat - busLocation.lat).abs() > 0.0005 ||
+        (prevLng - busLocation.lng).abs() > 0.0005 ||
+        activeRoute == null) {
+      final attendingIds = students
+          .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+          .map((s) => s.id)
+          .toList();
+      if (attendingIds.isNotEmpty) {
+        activeRoute = await _api.optimizeRoute(
+          busLocation: busLocation,
+          school: school,
+          allStudents: students,
+          attendingStudentIds: attendingIds,
+          blockedPoints: blockedPoints,
+        );
+        notifyListeners();
+      }
     }
   }
 
   void logout() {
+    stopLiveGpsStream();
+    _stopParentLiveSync();
     currentRole = null;
     loggedInStudentId = null;
     currentTabIndex = 0;
@@ -891,10 +1435,20 @@ class KdsController extends ChangeNotifier {
     _syncStudentsWithSelectedDate();
 
     final st = students[idx];
-    // Araç konumunu rota sırasındaki en son binen öğrencinin durağına taşı
-    // Böylece geçilen yollar Google Maps gibi otomatik solar
     _syncBusLocationToBoardedProgress();
     notifyListeners();
+
+    await _api.updateStudentRemote(studentId, {
+      'boarded': nextBoarded,
+      'boarded_time': nextBoarded ? timeStr : null,
+    });
+    await _api.pushBusGpsLocation(
+      serviceId: activeServiceId,
+      lat: busLocation.lat,
+      lng: busLocation.lng,
+      accuracy: deviceGpsAccuracyMeters,
+      isTripActive: isTripStarted,
+    );
 
     if (nextBoarded) {
       await _recordNotification(
@@ -934,6 +1488,13 @@ class KdsController extends ChangeNotifier {
     isTripStarted = true;
     tripStartedAt = DateTime.now();
     notifyListeners();
+    await _api.pushBusGpsLocation(
+      serviceId: activeServiceId,
+      lat: busLocation.lat,
+      lng: busLocation.lng,
+      accuracy: deviceGpsAccuracyMeters,
+      isTripActive: true,
+    );
 
     final pending = pendingStudentsInOrder;
     for (var i = 0; i < pending.length; i++) {
@@ -975,6 +1536,12 @@ class KdsController extends ChangeNotifier {
     completedTrailPolyline = const [];
     busLocation = _initialBusLocation;
     notifyListeners();
+    await _api.pushBusGpsLocation(
+      serviceId: activeServiceId,
+      lat: busLocation.lat,
+      lng: busLocation.lng,
+      isTripActive: false,
+    );
 
     await _recordNotification(
       target: 'hepsi',
@@ -1047,6 +1614,13 @@ class KdsController extends ChangeNotifier {
     );
     students = updatedList;
     notifyListeners();
+
+    await _api.updateStudentRemote(studentId, {
+      'blood_type': bloodType,
+      'health_tags': healthTags,
+      'health_note': healthNote.trim(),
+      'emergency_contact_phone': emergencyContactPhone.trim(),
+    });
 
     await _recordNotification(
       target: 'okul_yonetimi',
@@ -1441,6 +2015,11 @@ class KdsController extends ChangeNotifier {
         blockedPointOverride:
             whatIfMainRoadBlocked ? whatIfScenarioPoint : null,
       );
+      final basePoly = activeRoute?.polyline ?? const <List<double>>[];
+      scenarioAlternativePolyline = _api.applyObstacleDetours(
+        basePoly,
+        [whatIfScenarioPoint],
+      );
       _refreshWhatIfTopsisPreview();
     } finally {
       isRunningWhatIf = false;
@@ -1542,6 +2121,8 @@ class KdsController extends ChangeNotifier {
       target: target,
       category: category,
       message: message,
+      studentId: studentId,
+      serviceId: activeServiceId,
     );
     final now = DateTime.now();
     final hh = now.hour.toString().padLeft(2, '0');

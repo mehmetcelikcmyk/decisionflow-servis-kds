@@ -141,10 +141,10 @@ Future<void> showServiceSettingsSheet(
                   const SizedBox(height: 16),
                   OutlinedButton.icon(
                     key: const Key('settings_manage_students_button'),
-                    onPressed: () => showDriverStudentSetupSheet(ctx, controller),
-                    icon: const Icon(Icons.groups_rounded, size: 19),
+                    onPressed: () => showAddStudentSheet(ctx, controller),
+                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 19),
                     label: Text(
-                      'Öğrenci listesi  ${controller.students.length}/$capacity',
+                      'Öğrenci Ata  ${controller.students.length}/$capacity',
                     ),
                     style: OutlinedButton.styleFrom(
                       minimumSize: const Size.fromHeight(46),

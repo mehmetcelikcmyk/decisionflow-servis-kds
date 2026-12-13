@@ -17,7 +17,7 @@ class KdsApiService {
   KdsApiService({
     this.baseUrl = const String.fromEnvironment(
       'API_BASE_URL',
-      defaultValue: 'https://theorem-cab-minute-chancellor.trycloudflare.com',
+      defaultValue: 'https://raise-lightbox-entry-limitation.trycloudflare.com',
     ),
     this.useLiveBackend = true,
     http.Client? client,
@@ -32,6 +32,10 @@ class KdsApiService {
   static const Duration _timeout = Duration(seconds: 5);
   static const String _osrmBaseUrl =
       'https://router.project-osrm.org/route/v1/driving';
+  static const String _osrmTableUrl =
+      'https://router.project-osrm.org/table/v1/driving';
+
+  final Map<String, List<List<double>>> _matrixCache = {};
 
   Map<String, dynamic>? _cachedSeed;
   Map<String, dynamic>? _cachedMocks;
@@ -136,6 +140,311 @@ class KdsApiService {
     );
   }
 
+  Future<LiveServiceSnapshot?> registerDriverRemote({
+    required String driverName,
+    required String plate,
+    required String driverPhone,
+    required String pin,
+    required int capacity,
+    required SchoolModel school,
+  }) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/auth/driver/register'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'driver_name': driverName,
+              'plate': plate,
+              'driver_phone': driverPhone,
+              'pin': pin,
+              'capacity': capacity,
+              'school': school.toJson(),
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final stList = (body['students'] as List<dynamic>? ?? const [])
+            .map((e) => StudentModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+        return LiveServiceSnapshot.fromServiceJson(
+          body['service'] as Map<String, dynamic>,
+          students: stList,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<LiveServiceSnapshot?> loginDriverRemote({
+    required String plateOrPhone,
+    required String pin,
+  }) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/auth/driver/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'plate_or_phone': plateOrPhone,
+              'pin': pin,
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final stList = (body['students'] as List<dynamic>? ?? const [])
+            .map((e) => StudentModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+        return LiveServiceSnapshot.fromServiceJson(
+          body['service'] as Map<String, dynamic>,
+          students: stList,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<LiveServiceSnapshot?> lookupInviteCodeRemote(String inviteCode) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .get(Uri.parse('$baseUrl/api/auth/invite/${Uri.encodeComponent(inviteCode)}'))
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        return LiveServiceSnapshot.fromServiceJson(
+          jsonDecode(res.body) as Map<String, dynamic>,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<({StudentModel student, LiveServiceSnapshot service})?>
+      registerParentRemote({
+    required String inviteCode,
+    required String studentName,
+    required String parentName,
+    required String parentPhone,
+    required String pin,
+    required String stopName,
+    required double lat,
+    required double lng,
+    required String bloodType,
+    required List<String> healthTags,
+    required String healthNote,
+  }) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/auth/parent/register'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'invite_code': inviteCode,
+              'student_name': studentName,
+              'parent_name': parentName,
+              'parent_phone': parentPhone,
+              'pin': pin,
+              'stop_name': stopName,
+              'lat': lat,
+              'lng': lng,
+              'blood_type': bloodType,
+              'health_tags': healthTags,
+              'health_note': healthNote,
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        return (
+          student: StudentModel.fromJson(body['student'] as Map<String, dynamic>),
+          service: LiveServiceSnapshot.fromServiceJson(
+            body['service'] as Map<String, dynamic>,
+          ),
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<({StudentModel student, LiveServiceSnapshot service})?>
+      loginParentRemote({
+    required String phoneOrCode,
+    required String pin,
+  }) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/auth/parent/login'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'phone_or_code': phoneOrCode,
+              'pin': pin,
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        return (
+          student: StudentModel.fromJson(body['student'] as Map<String, dynamic>),
+          service: LiveServiceSnapshot.fromServiceJson(
+            body['service'] as Map<String, dynamic>,
+          ),
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<StudentModel?> createStudentRemote({
+    required String name,
+    required String stopName,
+    required double lat,
+    required double lng,
+    required String parentName,
+    required String parentPhone,
+    required String studentCode,
+    String parentPin = '1234',
+    int serviceId = 1,
+  }) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/students'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'name': name,
+              'stop_name': stopName,
+              'lat': lat,
+              'lng': lng,
+              'parent_name': parentName,
+              'parent_phone': parentPhone,
+              'student_code': studentCode,
+              'parent_pin': parentPin,
+              'service_id': serviceId,
+            }),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        return StudentModel.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<StudentModel?> updateStudentRemote(
+    int studentId,
+    Map<String, dynamic> fields,
+  ) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .patch(
+            Uri.parse('$baseUrl/api/students/$studentId'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(fields),
+          )
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        return StudentModel.fromJson(jsonDecode(res.body) as Map<String, dynamic>);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> deleteStudentRemote(int studentId) async {
+    if (!useLiveBackend) return false;
+    try {
+      final res = await _client
+          .delete(Uri.parse('$baseUrl/api/students/$studentId'))
+          .timeout(_timeout);
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> pushBusGpsLocation({
+    required int serviceId,
+    required double lat,
+    required double lng,
+    double? accuracy,
+    double? speedKmh,
+    bool? isTripActive,
+  }) async {
+    if (!useLiveBackend) return false;
+    try {
+      final res = await _client
+          .post(
+            Uri.parse('$baseUrl/api/service/location'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'service_id': serviceId,
+              'lat': lat,
+              'lng': lng,
+              'accuracy': accuracy,
+              'speed_kmh': speedKmh,
+              'is_trip_active': isTripActive,
+            }),
+          )
+          .timeout(_timeout);
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<LiveServiceSnapshot?> fetchLiveServiceState(int serviceId) async {
+    if (!useLiveBackend) return null;
+    try {
+      final res = await _client
+          .get(Uri.parse('$baseUrl/api/service/live?service_id=$serviceId'))
+          .timeout(_timeout);
+      if (res.statusCode == 200) {
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        final stList = (body['students'] as List<dynamic>? ?? const [])
+            .map((e) => StudentModel.fromJson(e as Map<String, dynamic>))
+            .toList();
+        final ntList = (body['notifications'] as List<dynamic>? ?? const [])
+            .map(
+              (e) => NotificationItemModel.fromJson(e as Map<String, dynamic>),
+            )
+            .toList();
+        return LiveServiceSnapshot.fromServiceJson(
+          body['service'] as Map<String, dynamic>,
+          students: stList,
+          notifications: ntList,
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<bool> updateServiceSettingsRemote(
+    int serviceId,
+    Map<String, dynamic> payload,
+  ) async {
+    if (!useLiveBackend) return false;
+    try {
+      final res = await _client
+          .patch(
+            Uri.parse('$baseUrl/api/service/$serviceId'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode(payload),
+          )
+          .timeout(_timeout);
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> updateStudentAttendance(int studentId, bool attending) async {
     if (!useLiveBackend) return false;
     try {
@@ -236,7 +545,7 @@ class KdsApiService {
 
     final activeStudents =
         allStudents.where((s) => attendingSet.contains(s.id)).toList();
-    final orderedActive = _orderNearestNeighbor(
+    final orderedActive = await _orderOptimalWithOsrmMatrix(
       busLocation,
       activeStudents,
       school: school,
@@ -495,6 +804,8 @@ class KdsApiService {
                 'attending_student_ids': attendingStudentIds,
                 'traffic_multiplier': trafficMultiplier,
                 'blocked_points': blockedPoints.map((b) => b.toJson()).toList(),
+                'school': school.toJson(),
+                'students': allStudents.map((s) => s.toJson()).toList(),
               }),
             )
             .timeout(_timeout);
@@ -583,13 +894,15 @@ class KdsApiService {
     required String target,
     required String category,
     required String message,
+    int? studentId,
+    int serviceId = 1,
   }) async {
     if (!useLiveBackend) return null;
-    // FastAPI NotificationCreateRequest Literal['acil_durum','rota_degisimi','durak_atlama']
     const apiAllowedCategories = {
       'acil_durum',
       'rota_degisimi',
       'durak_atlama',
+      'sefer_bildirimi',
     };
     final apiCategory =
         apiAllowedCategories.contains(category) ? category : 'rota_degisimi';
@@ -602,6 +915,8 @@ class KdsApiService {
               'target': target,
               'category': apiCategory,
               'message': message,
+              'student_id': studentId,
+              'service_id': serviceId,
             }),
           )
           .timeout(_timeout);
@@ -1100,6 +1415,207 @@ class KdsApiService {
         baselinePolyline[i][1] + 0.0018 * factor,
       ];
     });
+  }
+
+  Future<List<List<double>>?> _fetchOsrmDurationMatrix(
+    List<GeoPointModel> points,
+  ) async {
+    if (points.length < 2) return null;
+    final coordStr = points
+        .map((p) => '${p.lng.toStringAsFixed(5)},${p.lat.toStringAsFixed(5)}')
+        .join(';');
+    final cached = _matrixCache[coordStr];
+    if (cached != null) return cached;
+
+    try {
+      final uri = Uri.parse('$_osrmTableUrl/$coordStr?annotations=duration');
+      final res = await _client.get(uri).timeout(_timeout);
+      if (res.statusCode != 200) return null;
+      final payload = jsonDecode(res.body) as Map<String, dynamic>;
+      if (payload['code'] != 'Ok') return null;
+      final raw = payload['durations'] as List<dynamic>?;
+      if (raw == null || raw.length != points.length) return null;
+
+      final matrix = <List<double>>[];
+      for (var i = 0; i < raw.length; i++) {
+        final row = raw[i] as List<dynamic>;
+        final parsed = <double>[];
+        for (var j = 0; j < row.length; j++) {
+          final v = row[j];
+          if (v == null) {
+            final km = _haversineKm(
+                  points[i].lat,
+                  points[i].lng,
+                  points[j].lat,
+                  points[j].lng,
+                ) *
+                1.28;
+            parsed.add((km / 30.0) * 60.0);
+          } else {
+            parsed.add((v as num).toDouble() / 60.0);
+          }
+        }
+        matrix.add(parsed);
+      }
+      if (_matrixCache.length > 48) _matrixCache.clear();
+      _matrixCache[coordStr] = matrix;
+      return matrix;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<StudentModel>> _orderOptimalWithOsrmMatrix(
+    GeoPointModel start,
+    List<StudentModel> students, {
+    required SchoolModel school,
+    List<BlockedPointModel> blockedPoints = const [],
+  }) async {
+    if (students.length <= 1) return List<StudentModel>.from(students);
+    final points = <GeoPointModel>[
+      start,
+      ...students.map((s) => GeoPointModel(lat: s.lat, lng: s.lng)),
+      GeoPointModel(lat: school.lat, lng: school.lng),
+    ];
+
+    final osrmMatrix = await _fetchOsrmDurationMatrix(points);
+    if (osrmMatrix == null) {
+      return _orderNearestNeighbor(
+        start,
+        students,
+        school: school,
+        blockedPoints: blockedPoints,
+      );
+    }
+
+    final size = points.length;
+    final cost = List<List<double>>.generate(
+      size,
+      (i) => List<double>.from(osrmMatrix[i]),
+    );
+    if (blockedPoints.isNotEmpty) {
+      for (var i = 0; i < size; i++) {
+        for (var j = 0; j < size; j++) {
+          if (i == j) continue;
+          final midLat = (points[i].lat + points[j].lat) / 2.0;
+          final midLng = (points[i].lng + points[j].lng) / 2.0;
+          for (final blk in blockedPoints) {
+            if (_haversineKm(midLat, midLng, blk.lat, blk.lng) < 0.55) {
+              cost[i][j] += blk.isHeavyTraffic ? 2.5 : 6.0;
+            }
+          }
+        }
+      }
+    }
+
+    final orderIdx = _solveOpenTspMatrix(students.length, cost);
+    return [for (final idx in orderIdx) students[idx]];
+  }
+
+  List<int> _solveOpenTspMatrix(int nStudents, List<List<double>> costMatrix) {
+    if (nStudents == 0) return const [];
+    if (nStudents == 1) return const [0];
+    final schoolNode = nStudents + 1;
+
+    double pathCost(List<int> seq) {
+      var total = costMatrix[0][seq.first + 1];
+      for (var k = 0; k < seq.length - 1; k++) {
+        total += costMatrix[seq[k] + 1][seq[k + 1] + 1];
+      }
+      total += costMatrix[seq.last + 1][schoolNode];
+      return total;
+    }
+
+    List<int> greedyFrom(int? firstIdx) {
+      final rem = List<int>.generate(nStudents, (i) => i);
+      final seq = <int>[];
+      var curNode = 0;
+      if (firstIdx != null && rem.contains(firstIdx)) {
+        seq.add(firstIdx);
+        rem.remove(firstIdx);
+        curNode = firstIdx + 1;
+      }
+      while (rem.isNotEmpty) {
+        rem.sort(
+          (a, b) => costMatrix[curNode][a + 1]
+              .compareTo(costMatrix[curNode][b + 1]),
+        );
+        final nxt = rem.removeAt(0);
+        seq.add(nxt);
+        curNode = nxt + 1;
+      }
+      return seq;
+    }
+
+    final starts = List<int>.generate(nStudents, (i) => i)
+      ..sort((a, b) => costMatrix[0][a + 1].compareTo(costMatrix[0][b + 1]));
+    var bestOrder = greedyFrom(null);
+    var bestCost = pathCost(bestOrder);
+    for (final s in starts.take(math.min(4, nStudents))) {
+      final cand = greedyFrom(s);
+      final c = pathCost(cand);
+      if (c < bestCost) {
+        bestOrder = cand;
+        bestCost = c;
+      }
+    }
+
+    var improved = true;
+    var passes = 0;
+    while (improved && passes < 20) {
+      improved = false;
+      passes++;
+
+      // 2-Opt
+      for (var i = 0; i < nStudents - 1; i++) {
+        for (var j = i + 1; j < nStudents; j++) {
+          final cand = <int>[
+            ...bestOrder.sublist(0, i),
+            ...bestOrder.sublist(i, j + 1).reversed,
+            ...bestOrder.sublist(j + 1),
+          ];
+          final c = pathCost(cand);
+          if (c + 1e-6 < bestCost) {
+            bestOrder = cand;
+            bestCost = c;
+            improved = true;
+          }
+        }
+      }
+
+      // Asimetrik Or-Opt (1 ve 2 duraklik blok tasima)
+      for (final chainLen in const [1, 2]) {
+        if (nStudents <= chainLen) continue;
+        var i = 0;
+        while (i <= nStudents - chainLen) {
+          final chain = bestOrder.sublist(i, i + chainLen);
+          final rest = <int>[
+            ...bestOrder.sublist(0, i),
+            ...bestOrder.sublist(i + chainLen),
+          ];
+          var moved = false;
+          for (var pos = 0; pos <= rest.length; pos++) {
+            if (pos == i) continue;
+            final cand = <int>[
+              ...rest.sublist(0, pos),
+              ...chain,
+              ...rest.sublist(pos),
+            ];
+            final c = pathCost(cand);
+            if (c + 1e-6 < bestCost) {
+              bestOrder = cand;
+              bestCost = c;
+              improved = true;
+              moved = true;
+              break;
+            }
+          }
+          if (!moved) i++;
+        }
+      }
+    }
+
+    return bestOrder;
   }
 
   List<StudentModel> _orderNearestNeighbor(

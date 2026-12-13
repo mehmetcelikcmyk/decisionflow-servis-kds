@@ -3,23 +3,22 @@ import 'package:decisionflow_mobile/state/kds_controller.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-Future<void> _openLogin(WidgetTester tester) async {
+Future<KdsController> _openLogin(WidgetTester tester) async {
   final controller = KdsController();
+  addTearDown(controller.dispose);
   await tester.runAsync(() => controller.initialize());
   await tester.pumpWidget(DecisionFlowApp(controller: controller));
   await tester.pumpAndSettle();
+  return controller;
 }
 
 void main() {
-  testWidgets('Şoför girişi yalnızca plaka ve şifre ister, hazır dolu gelmez', (
+  testWidgets('Şoför girişi yalnızca iki alan ister ve hazır dolu gelmez', (
     tester,
   ) async {
     await _openLogin(tester);
 
     expect(find.byType(TextField), findsNWidgets(2));
-    expect(find.byKey(const Key('driver_capacity_field')), findsNothing);
-    expect(find.byKey(const Key('driver_school_dropdown')), findsNothing);
-
     final plate = tester.widget<TextField>(
       find.byKey(const Key('driver_plate_field')),
     );
@@ -48,33 +47,50 @@ void main() {
     await tester.tap(find.byKey(const Key('login_submit_button')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('login_submit_button')), findsNothing);
-    expect(find.text('Yoklama'), findsOneWidget);
+    expect(find.text('Öğrenciler'), findsOneWidget);
+    expect(find.text('Profil'), findsOneWidget);
   });
 
-  testWidgets('Veli ilk girişte etkinleştirme alanları bağlantıyla açılır', (
+  testWidgets('Veli davet kodu GS-2742 ile kayıt olup otomatik servise atanır', (
     tester,
   ) async {
-    await _openLogin(tester);
+    final controller = await _openLogin(tester);
     await tester.tap(find.byKey(const Key('role_tab_parent')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('parent_phone_field')), findsNothing);
-    expect(find.byType(TextField), findsNWidgets(2));
-
-    final toggle = find.byKey(const Key('parent_mode_toggle'));
-    await tester.ensureVisible(toggle);
-    await tester.tap(toggle);
+    final regBtn = find.byKey(const Key('open_register_screen_button'));
+    await tester.ensureVisible(regBtn);
+    await tester.tap(regBtn);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('parent_phone_field')), findsOneWidget);
-    expect(find.byType(TextField), findsNWidgets(3));
 
-    await tester.ensureVisible(toggle);
-    await tester.tap(toggle);
+    await tester.enterText(
+      find.byKey(const Key('reg_parent_invite_field')),
+      'GS-2742',
+    );
+    await tester.enterText(
+      find.byKey(const Key('reg_student_name_field')),
+      'Kerem Arslan',
+    );
+    await tester.enterText(
+      find.byKey(const Key('reg_parent_phone_field')),
+      '0543 999 88 77',
+    );
+    await tester.enterText(
+      find.byKey(const Key('reg_parent_pin_field')),
+      '7788',
+    );
+
+    final submitReg = find.byKey(const Key('register_submit_button'));
+    await tester.ensureVisible(submitReg);
+    await tester.tap(submitReg);
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('parent_phone_field')), findsNothing);
+
+    expect(controller.loggedInStudent?.name, 'Kerem Arslan');
+    expect(controller.students.length, 13);
+    expect(find.text('Takip'), findsOneWidget);
   });
 
-  testWidgets('Servis Ayarları menüsünden kapasite değiştirilebilir', (
+  testWidgets('Şoför Profil sekmesinden davet kodu görünür ve kapasite değiştirilir', (
     tester,
   ) async {
     await _openLogin(tester);
@@ -83,21 +99,23 @@ void main() {
     await tester.tap(quickDriver);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const Key('driver_more_menu')));
+    await tester.tap(find.text('Profil'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Servis Ayarları'));
-    await tester.pumpAndSettle();
+
+    expect(find.text('GS-2742'), findsOneWidget);
 
     final value = find.byKey(const Key('settings_capacity_value'));
     expect(tester.widget<Text>(value).data, '16 kişi');
 
-    await tester.tap(find.byKey(const Key('settings_capacity_plus')));
+    final plusBtn = find.byKey(const Key('settings_capacity_plus'));
+    await tester.ensureVisible(plusBtn);
+    await tester.tap(plusBtn);
     await tester.pumpAndSettle();
     expect(tester.widget<Text>(value).data, '17 kişi');
 
-    // Kapasite listedeki öğrenci sayısının (12) altına inemez.
+    final minusBtn = find.byKey(const Key('settings_capacity_minus'));
     for (var i = 0; i < 10; i++) {
-      await tester.tap(find.byKey(const Key('settings_capacity_minus')));
+      await tester.tap(minusBtn);
       await tester.pumpAndSettle();
     }
     expect(tester.widget<Text>(value).data, '12 kişi');
