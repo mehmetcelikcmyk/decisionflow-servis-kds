@@ -461,6 +461,7 @@ class KdsApiService {
     required double distanceWeight,
     required double occupancyWeight,
     required bool mainRoadBlocked,
+    BlockedPointModel? blockedPointOverride,
   }) async {
     // Ağırlık ve engel durumundan trafik çarpanı türet
     final weightTotal = durationWeight + distanceWeight + occupancyWeight;
@@ -473,12 +474,13 @@ class KdsApiService {
       1.0 + normOccupancy * 0.65 + (mainRoadBlocked ? 0.20 : 0.0),
     );
     final blockedPoints = mainRoadBlocked
-        ? const [
-            BlockedPointModel(
-              lat: 37.0680,
-              lng: 37.3520,
-              reason: 'Ana cadde kapalı',
-            ),
+        ? [
+            blockedPointOverride ??
+                const BlockedPointModel(
+                  lat: 37.0680,
+                  lng: 37.3520,
+                  reason: 'Ana cadde kapalı',
+                ),
           ]
         : const <BlockedPointModel>[];
 

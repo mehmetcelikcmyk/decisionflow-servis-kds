@@ -237,6 +237,43 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
           ),
           const SizedBox(height: 14),
 
+          // Yol kapalı senaryosunda hangi durağın yakınının kapanacağını seçme
+          if (widget.controller.whatIfMainRoadBlocked)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 14),
+              child: DropdownButtonFormField<int?>(
+                key: const Key('scenario_blocked_stop_dropdown'),
+                initialValue: widget.controller.whatIfBlockedStopId,
+                isExpanded: true,
+                decoration: InputDecoration(
+                  labelText: 'Hangi durak yakınında yol kapalı?',
+                  prefixIcon: const Icon(Icons.do_not_disturb_on_rounded),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem<int?>(
+                    value: null,
+                    child: Text('Ana cadde (otomatik)'),
+                  ),
+                  for (final id in widget.controller.activeRoute?.orderedStopIds ??
+                      const <int>[])
+                    if (widget.controller.students.any((s) => s.id == id))
+                      DropdownMenuItem<int?>(
+                        value: id,
+                        child: Text(
+                          widget.controller.students
+                              .firstWhere((s) => s.id == id)
+                              .stopName,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                ],
+                onChanged: widget.controller.selectWhatIfBlockedStop,
+              ),
+            ),
+
           // İsteğe bağlı açılan 3 öncelik kaydırma çubuğu (kalabalık yapmaz)
           Card(
             child: Column(
@@ -561,12 +598,19 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
           ),
           const SizedBox(height: 16),
 
-          // Ana Aksiyon: Haritada Göster
+          // Ana Aksiyon: Senaryoyu gerçek rotaya uygula
           FilledButton.icon(
+            key: const Key('apply_scenario_button'),
+            onPressed: widget.controller.applyWhatIfToRoute,
+            icon: const Icon(Icons.alt_route_rounded),
+            label: const Text('Rotaya Uygula'),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
             key: const Key('show_scenario_on_map_button'),
             onPressed: widget.controller.showWhatIfOnMap,
             icon: const Icon(Icons.map_rounded),
-            label: const Text('Haritada Göster'),
+            label: const Text('Sadece Haritada Önizle'),
           ),
           const SizedBox(height: 8),
 

@@ -83,6 +83,56 @@ class KdsController extends ChangeNotifier {
   double weightDistance = 0.30;
   double weightOccupancy = 0.25;
   bool whatIfMainRoadBlocked = true;
+
+  /// Senaryoda yolu kapatılacak durak. Boşsa ana cadde varsayılan noktası kullanılır.
+  int? whatIfBlockedStopId;
+
+  /// Senaryonun gerçek rotaya uygulanacak engel noktası.
+  BlockedPointModel get whatIfScenarioPoint {
+    if (!whatIfMainRoadBlocked) {
+      return const BlockedPointModel(
+        lat: 37.0715,
+        lng: 37.3510,
+        reason: 'Yoğun sabah trafiği',
+        type: 'heavy_traffic',
+      );
+    }
+    final idx = students.indexWhere((s) => s.id == whatIfBlockedStopId);
+    if (idx != -1) {
+      final s = students[idx];
+      return BlockedPointModel(
+        lat: s.lat,
+        lng: s.lng,
+        reason: '${s.stopName} yakınında yol kapalı',
+      );
+    }
+    return const BlockedPointModel(
+      lat: 37.0680,
+      lng: 37.3520,
+      reason: 'Ana cadde kapalı',
+    );
+  }
+
+  void selectWhatIfBlockedStop(int? studentId) {
+    whatIfBlockedStopId = studentId;
+    notifyListeners();
+  }
+
+  /// Analiz edilen senaryoyu gerçek servis rotasına uygular ve haritayı açar.
+  Future<void> applyWhatIfToRoute() async {
+    final point = whatIfScenarioPoint;
+    mapScenarioOverlay = null;
+    mapScenarioTitle = null;
+    scenarioAlternativePolyline = null;
+    currentTabIndex = 0;
+    notifyListeners();
+    await addBlockedPoint(
+      lat: point.lat,
+      lng: point.lng,
+      reason: point.reason,
+      type: point.type,
+    );
+  }
   String activeScenarioTitle = 'Ana Cadde Kapalı';
   WhatIfResponse? whatIfResponse;
   WhatIfResponse? mapScenarioOverlay;
@@ -1388,6 +1438,8 @@ class KdsController extends ChangeNotifier {
         distanceWeight: weightDistance,
         occupancyWeight: weightOccupancy,
         mainRoadBlocked: whatIfMainRoadBlocked,
+        blockedPointOverride:
+            whatIfMainRoadBlocked ? whatIfScenarioPoint : null,
       );
       _refreshWhatIfTopsisPreview();
     } finally {
