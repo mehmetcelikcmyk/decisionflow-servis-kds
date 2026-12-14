@@ -7,6 +7,7 @@ import '../services/phone_dialer_service.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/date_strip.dart';
+import '../widgets/google_maps_pin_factory.dart';
 import '../widgets/map_stop_picker_sheet.dart';
 import '../widgets/service_map_view.dart';
 
@@ -118,16 +119,33 @@ class _ParentLiveMapTab extends StatefulWidget {
 
 class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
   final MapController _mapController = MapController();
+  final ValueNotifier<MapCameraRequest?> _cameraRequest =
+      ValueNotifier<MapCameraRequest?>(null);
+  int _cameraSeq = 0;
+  bool _satelliteEnabled = false;
   static const _scopeOptions = ['Sadece Sabah', 'Tüm Gün'];
+
+  @override
+  void dispose() {
+    _cameraRequest.dispose();
+    _mapController.dispose();
+    super.dispose();
+  }
 
   void _focusBusAndHome() {
     final bus = widget.controller.busLocation;
     final st = widget.student;
+    final midLat = (bus.lat + st.lat) / 2.0;
+    final midLng = (bus.lng + st.lng) / 2.0;
+    _cameraSeq++;
+    _cameraRequest.value = MapCameraRequest(
+      lat: midLat,
+      lng: midLng,
+      zoom: 13.5,
+      seq: _cameraSeq,
+    );
     try {
-      _mapController.move(
-        LatLng((bus.lat + st.lat) / 2.0, (bus.lng + st.lng) / 2.0),
-        13.5,
-      );
+      _mapController.move(LatLng(midLat, midLng), 13.5);
     } catch (_) {}
   }
 
@@ -206,6 +224,8 @@ class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
             recommendedHospitalId: emergencyHospital?.hospitalId,
             deviceGpsLocation: ctrl.deviceGpsLocation,
             deviceGpsAccuracyMeters: ctrl.deviceGpsAccuracyMeters,
+            satelliteEnabled: _satelliteEnabled,
+            cameraRequest: _cameraRequest,
             mapController: _mapController,
             tileProvider: widget.tileProvider,
             initialCenter: LatLng(
@@ -313,27 +333,56 @@ class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
           ),
         ),
 
-        // 3. SAG KENAR ODAK TUSU
+        // 3. SAG KENAR KATMAN VE ODAK TUSLARI
         Positioned(
           right: 12,
           bottom: 224,
-          child: Material(
-            color: Colors.white,
-            elevation: 4,
-            shape: const CircleBorder(),
-            child: InkWell(
-              onTap: _focusBusAndHome,
-              customBorder: const CircleBorder(),
-              child: const SizedBox(
-                width: 46,
-                height: 46,
-                child: Icon(
-                  Icons.my_location_rounded,
-                  color: AppTheme.primaryBlue,
-                  size: 21,
+          child: Column(
+            children: [
+              Material(
+                color: _satelliteEnabled ? AppTheme.primaryBlue : Colors.white,
+                elevation: 4,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  key: const Key('parent_map_toggle_layer_button'),
+                  onTap: () =>
+                      setState(() => _satelliteEnabled = !_satelliteEnabled),
+                  customBorder: const CircleBorder(),
+                  child: SizedBox(
+                    width: 46,
+                    height: 46,
+                    child: Icon(
+                      _satelliteEnabled
+                          ? Icons.map_rounded
+                          : Icons.layers_rounded,
+                      color: _satelliteEnabled
+                          ? Colors.white
+                          : AppTheme.textPrimary,
+                      size: 21,
+                    ),
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(height: 10),
+              Material(
+                color: Colors.white,
+                elevation: 4,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  onTap: _focusBusAndHome,
+                  customBorder: const CircleBorder(),
+                  child: const SizedBox(
+                    width: 46,
+                    height: 46,
+                    child: Icon(
+                      Icons.my_location_rounded,
+                      color: AppTheme.primaryBlue,
+                      size: 21,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:http/http.dart' as http;
 import 'package:http/retry.dart';
 import 'package:latlong2/latlong.dart';
@@ -7,6 +8,7 @@ import 'package:latlong2/latlong.dart';
 import '../models/kds_models.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
+import 'google_maps_pin_factory.dart';
 
 class PickedStopLocation {
   const PickedStopLocation({
@@ -67,6 +69,9 @@ class _MapStopPickerSheet extends StatefulWidget {
 
 class _MapStopPickerSheetState extends State<_MapStopPickerSheet> {
   final MapController _mapController = MapController();
+  gmaps.GoogleMapController? _googleMapController;
+  bool _useNativeGoogleMap = false;
+
   late final TextEditingController _nameController;
   late final TileProvider _tileProvider;
   late final bool _ownsProvider;
@@ -88,15 +93,40 @@ class _MapStopPickerSheetState extends State<_MapStopPickerSheet> {
           httpClient: RetryClient(http.Client(), retries: 0),
           silenceExceptions: true,
         );
+
+    if (widget.tileProvider == null) {
+      final cached = NativeMapsConfig.cachedHasKey;
+      if (cached == true) {
+        _useNativeGoogleMap = true;
+      } else if (cached == null) {
+        NativeMapsConfig.hasGoogleMapsKey().then((hasKey) {
+          if (!mounted || !hasKey) return;
+          setState(() => _useNativeGoogleMap = true);
+        });
+      }
+    }
   }
 
   @override
   void dispose() {
+    _googleMapController?.dispose();
     _nameController.dispose();
     if (_ownsProvider) {
       _tileProvider.dispose();
     }
     super.dispose();
+  }
+
+  void _moveCamera(double lat, double lng, double zoom) {
+    if (_useNativeGoogleMap) {
+      _googleMapController?.animateCamera(
+        gmaps.CameraUpdate.newLatLngZoom(gmaps.LatLng(lat, lng), zoom),
+      );
+      return;
+    }
+    try {
+      _mapController.move(LatLng(lat, lng), zoom);
+    } catch (_) {}
   }
 
   Future<void> _useDeviceGps() async {
@@ -120,7 +150,7 @@ class _MapStopPickerSheetState extends State<_MapStopPickerSheet> {
         _nameController.text = 'Mevcut Konum Durağı';
       }
     });
-    _mapController.move(LatLng(_lat, _lng), 15.5);
+    _moveCamera(_lat, _lng, 15.5);
   }
 
   void _selectPreset(StopPresetModel preset) {
@@ -130,7 +160,7 @@ class _MapStopPickerSheetState extends State<_MapStopPickerSheet> {
       _nameController.text = preset.label;
       _gpsAccuracy = null;
     });
-    _mapController.move(LatLng(_lat, _lng), 15.0);
+    _moveCamera(_lat, _lng, 15.0);
   }
 
   @override
@@ -232,46 +262,73 @@ class _MapStopPickerSheetState extends State<_MapStopPickerSheet> {
                   borderRadius: BorderRadius.circular(16),
                   child: Stack(
                     children: [
-                      FlutterMap(
-                        mapController: _mapController,
-                        options: MapOptions(
-                          initialCenter: LatLng(_lat, _lng),
-                          initialZoom: 14.4,
-                          onTap: (_, pt) {
+                      if (_useNativeGoogleMap)
+                        gmaps.GoogleMap(
+                          initialCameraPosition: gmaps.CameraPosition(
+                            target: gmaps.LatLng(_lat, _lng),
+                            zoom: 14.8,
+                          ),
+                          myLocationEnabled: true,
+                          myLocationButtonEnabled: false,
+                          zoomControlsEnabled: false,
+                          mapToolbarEnabled: false,
+                          buildingsEnabled: true,
+                          onMapCreated: (ctrl) => _googleMapController = ctrl,
+                          onTap: (pt) {
                             setState(() {
                               _lat = pt.latitude;
                               _lng = pt.longitude;
                               _gpsAccuracy = null;
                             });
                           },
-                        ),
-                        children: [
-                          TileLayer(
-                            urlTemplate:
-                                'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-                            subdomains: const ['a', 'b', 'c', 'd'],
-                            userAgentPackageName:
-                                'com.decisionflow.guvenservis',
-                            retinaMode: true,
-                            tileProvider: _tileProvider,
+                          markers: <gmaps.Marker>{
+                            gmaps.Marker(
+                              markerId: const gmaps.MarkerId('selected_stop'),
+                              position: gmaps.LatLng(_lat, _lng),
+                            ),
+                          },
+                        )
+                      else
+                        FlutterMap(
+                          mapController: _mapController,
+                          options: MapOptions(
+                            initialCenter: LatLng(_lat, _lng),
+                            initialZoom: 14.4,
+                            onTap: (_, pt) {
+                              setState(() {
+                                _lat = pt.latitude;
+                                _lng = pt.longitude;
+                                _gpsAccuracy = null;
+                              });
+                            },
                           ),
-                          MarkerLayer(
-                            markers: [
-                              Marker(
-                                point: LatLng(_lat, _lng),
-                                width: 48,
-                                height: 48,
-                                alignment: Alignment.topCenter,
-                                child: const Icon(
-                                  Icons.location_on_rounded,
-                                  size: 44,
-                                  color: AppTheme.emergencyRed,
+                          children: [
+                            TileLayer(
+                              urlTemplate:
+                                  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+                              subdomains: const ['a', 'b', 'c', 'd'],
+                              userAgentPackageName:
+                                  'com.decisionflow.guvenservis',
+                              retinaMode: true,
+                              tileProvider: _tileProvider,
+                            ),
+                            MarkerLayer(
+                              markers: [
+                                Marker(
+                                  point: LatLng(_lat, _lng),
+                                  width: 48,
+                                  height: 48,
+                                  alignment: Alignment.topCenter,
+                                  child: const Icon(
+                                    Icons.location_on_rounded,
+                                    size: 44,
+                                    color: AppTheme.emergencyRed,
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
+                              ],
+                            ),
+                          ],
+                        ),
                       Positioned(
                         left: 10,
                         bottom: 10,

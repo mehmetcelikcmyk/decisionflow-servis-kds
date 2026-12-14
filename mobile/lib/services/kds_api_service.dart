@@ -17,7 +17,8 @@ class KdsApiService {
   KdsApiService({
     this.baseUrl = const String.fromEnvironment(
       'API_BASE_URL',
-      defaultValue: 'https://raise-lightbox-entry-limitation.trycloudflare.com',
+      defaultValue:
+          'https://mill-establishing-playing-compatibility.trycloudflare.com',
     ),
     this.useLiveBackend = true,
     http.Client? client,

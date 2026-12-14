@@ -1,31 +1,29 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' as gmaps;
 import 'package:http/http.dart' as http;
 import 'package:http/retry.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/kds_models.dart';
 import '../theme/app_theme.dart';
+import 'google_maps_pin_factory.dart';
 import 'map_marker_pins.dart';
 
 /// Harita rota görselleştirme modu.
 enum MapRouteMode {
-  /// Normal öğrenci toplama rotası (canlı mavi).
+  /// Normal öğrenci toplama rotası.
   normal,
 
   /// Yol engeli veya senaryo karşılaştırması sonrası alternatif rota.
   alternative,
 
-  /// Acil durum hastane yönlendirme rotası (canlı kırmızı).
+  /// Acil durum hastane yönlendirme rotası.
   emergency,
 }
 
-/// Dışarıdan veri alan, durum yönetiminden bağımsız temiz OpenStreetMap harita bileşeni.
-///
-/// Katman sırası:
-/// 1. [TileLayer] (OpenStreetMap)
-/// 2. [PolylineLayer] (Eski kesikli gri rota ve yeni aktif karar destek rotası)
-/// 3. [MarkerLayer] (Hastaneler, duraklar, okul, yol engelleri ve servis aracı)
+/// Resmi Google Maps SDK destekli ve güvenli yedek katmanlı hibrit servis haritası bileşeni.
 class ServiceMapView extends StatefulWidget {
   const ServiceMapView({
     super.key,
@@ -51,6 +49,9 @@ class ServiceMapView extends StatefulWidget {
     this.highlightedStudentId,
     this.pickerPinLocation,
     this.showHospitals = true,
+    this.satelliteEnabled = false,
+    this.trafficEnabled = true,
+    this.cameraRequest,
     this.mapController,
     this.tileProvider,
     this.initialCenter = defaultGaziantepCenter,
@@ -76,16 +77,9 @@ class ServiceMapView extends StatefulWidget {
   final Set<int> boardedStudentIds;
   final List<HospitalModel> hospitals;
 
-  /// API veya yerel KDS motorundan gelen `[lat, lng]` aktif rota koordinatları.
   final List<List<double>> activePolyline;
-
-  /// Rota güncellendiğinde veya acil durumda arka planda kesikli gri çizilen eski rota.
   final List<List<double>> previousPolyline;
-
-  /// Sefer sırasında daha önce geçilmiş sokak izi (rota orta yolda yenilense bile soluk görünür).
   final List<List<double>> completedTrailPolyline;
-
-  /// True ise servis aracının gerisinde kalan yol Google Maps gibi soluk çizilir.
   final bool fadePassedRoute;
 
   final List<BlockedPointModel> blockedPoints;
@@ -98,6 +92,9 @@ class ServiceMapView extends StatefulWidget {
   final int? highlightedStudentId;
   final GeoPointModel? pickerPinLocation;
   final bool showHospitals;
+  final bool satelliteEnabled;
+  final bool trafficEnabled;
+  final ValueListenable<MapCameraRequest?>? cameraRequest;
   final MapController? mapController;
   final TileProvider? tileProvider;
   final LatLng initialCenter;
@@ -119,6 +116,11 @@ class _ServiceMapViewState extends State<ServiceMapView> {
   late final TileProvider _effectiveTileProvider;
   late final bool _ownsTileProvider;
 
+  bool _useNativeGoogleMap = false;
+  gmaps.GoogleMapController? _googleMapController;
+  Set<gmaps.Marker> _googleMarkers = const <gmaps.Marker>{};
+  int _markerBuildGen = 0;
+
   @override
   void initState() {
     super.initState();
@@ -128,14 +130,56 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           httpClient: RetryClient(http.Client(), retries: 0),
           silenceExceptions: true,
         );
+
+    widget.cameraRequest?.addListener(_handleExternalCameraRequest);
+
+    if (widget.tileProvider == null) {
+      final cached = NativeMapsConfig.cachedHasKey;
+      if (cached == true) {
+        _useNativeGoogleMap = true;
+        _rebuildGoogleMarkers();
+      } else if (cached == null) {
+        NativeMapsConfig.hasGoogleMapsKey().then((hasKey) {
+          if (!mounted || !hasKey) return;
+          setState(() => _useNativeGoogleMap = true);
+          _rebuildGoogleMarkers();
+        });
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ServiceMapView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.cameraRequest != widget.cameraRequest) {
+      oldWidget.cameraRequest?.removeListener(_handleExternalCameraRequest);
+      widget.cameraRequest?.addListener(_handleExternalCameraRequest);
+    }
+    if (_useNativeGoogleMap) {
+      _rebuildGoogleMarkers();
+    }
   }
 
   @override
   void dispose() {
+    widget.cameraRequest?.removeListener(_handleExternalCameraRequest);
+    _googleMapController?.dispose();
     if (_ownsTileProvider) {
       _effectiveTileProvider.dispose();
     }
     super.dispose();
+  }
+
+  void _handleExternalCameraRequest() {
+    final req = widget.cameraRequest?.value;
+    final ctrl = _googleMapController;
+    if (req == null || !_useNativeGoogleMap || ctrl == null) return;
+    ctrl.animateCamera(
+      gmaps.CameraUpdate.newLatLngZoom(
+        gmaps.LatLng(req.lat, req.lng),
+        req.zoom,
+      ),
+    );
   }
 
   List<LatLng> _toLatLngList(List<List<double>> coords) {
@@ -143,6 +187,10 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         .where((pt) => pt.length >= 2)
         .map((pt) => LatLng(pt[0], pt[1]))
         .toList();
+  }
+
+  List<gmaps.LatLng> _toGoogleLatLngList(List<LatLng> pts) {
+    return pts.map((p) => gmaps.LatLng(p.latitude, p.longitude)).toList();
   }
 
   Color get _activeRouteColor {
@@ -158,13 +206,25 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     }
   }
 
+  Color get _activeRouteCasingColor {
+    switch (widget.routeMode) {
+      case MapRouteMode.emergency:
+        return const Color(0xFF8C1D18);
+      case MapRouteMode.alternative:
+        return widget.blockedPoints.isNotEmpty
+            ? const Color(0xFF174EA6)
+            : const Color(0xFF92400E);
+      case MapRouteMode.normal:
+        return const Color(0xFF174EA6);
+    }
+  }
+
   double _distSq(LatLng a, LatLng b) {
     final dLat = a.latitude - b.latitude;
     final dLng = a.longitude - b.longitude;
     return dLat * dLat + dLng * dLng;
   }
 
-  /// Bir noktayı [a, b] yol segmenti üzerine dik izdüşürür.
   LatLng _projectOntoSegment(LatLng a, LatLng b, LatLng p) {
     final abLat = b.latitude - a.latitude;
     final abLng = b.longitude - a.longitude;
@@ -180,9 +240,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     );
   }
 
-  /// Aktif rotayı servisin bulunduğu noktadan ikiye böler:
-  /// - `passed`: Servisin geçtiği yol (Google Maps gibi soluk renk)
-  /// - `remaining`: Servisin önündeki kalan yol (canlı aktif renk)
   ({List<LatLng> passed, List<LatLng> remaining}) _splitRouteAtBus(
     List<LatLng> points,
     LatLng bus,
@@ -191,7 +248,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       return (passed: const [], remaining: points);
     }
 
-    // Araç hâlâ rotanın başlangıç noktasındaysa geçilen yol yok
     if (_distSq(points.first, bus) < 1e-8) {
       return (passed: const [], remaining: points);
     }
@@ -225,6 +281,258 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     return (passed: passed, remaining: remaining);
   }
 
+  // ---------------------------------------------------------------------------
+  // RESMİ GOOGLE MAPS SDK ROTA ÇİZİMLERİ (Çift katmanlı Google Navigation stili)
+  // ---------------------------------------------------------------------------
+  Set<gmaps.Polyline> _buildGooglePolylines() {
+    final polylines = <gmaps.Polyline>{};
+    final oldPoints = _toLatLngList(widget.previousPolyline);
+    final activePoints = _toLatLngList(widget.activePolyline);
+    final extraTrailPoints = _toLatLngList(widget.completedTrailPolyline);
+    final busLatLng = LatLng(widget.busLocation.lat, widget.busLocation.lng);
+
+    if (oldPoints.length >= 2) {
+      polylines.add(
+        gmaps.Polyline(
+          polylineId: const gmaps.PolylineId('previous_route'),
+          points: _toGoogleLatLngList(oldPoints),
+          width: 5,
+          color: AppTheme.oldRouteGrey,
+          patterns: <gmaps.PatternItem>[
+            gmaps.PatternItem.dash(22),
+            gmaps.PatternItem.gap(14),
+          ],
+          startCap: gmaps.Cap.roundCap,
+          endCap: gmaps.Cap.roundCap,
+          jointType: gmaps.JointType.round,
+          zIndex: 2,
+        ),
+      );
+    }
+
+    if (widget.fadePassedRoute &&
+        widget.routeMode != MapRouteMode.emergency &&
+        extraTrailPoints.length >= 2) {
+      polylines.add(
+        gmaps.Polyline(
+          polylineId: const gmaps.PolylineId('completed_trail'),
+          points: _toGoogleLatLngList(extraTrailPoints),
+          width: 5,
+          color: AppTheme.passedRouteFaded.withValues(alpha: 0.78),
+          startCap: gmaps.Cap.roundCap,
+          endCap: gmaps.Cap.roundCap,
+          jointType: gmaps.JointType.round,
+          zIndex: 4,
+        ),
+      );
+    }
+
+    if (activePoints.length >= 2) {
+      final shouldSplit =
+          widget.fadePassedRoute && widget.routeMode != MapRouteMode.emergency;
+      final split = shouldSplit
+          ? _splitRouteAtBus(activePoints, busLatLng)
+          : (passed: const <LatLng>[], remaining: activePoints);
+
+      if (split.passed.length >= 2) {
+        polylines.add(
+          gmaps.Polyline(
+            polylineId: const gmaps.PolylineId('passed_route'),
+            points: _toGoogleLatLngList(split.passed),
+            width: 5,
+            color: AppTheme.passedRouteFaded.withValues(alpha: 0.78),
+            startCap: gmaps.Cap.roundCap,
+            endCap: gmaps.Cap.roundCap,
+            jointType: gmaps.JointType.round,
+            zIndex: 5,
+          ),
+        );
+      }
+
+      if (split.remaining.length >= 2) {
+        final gPts = _toGoogleLatLngList(split.remaining);
+        final isEmergency = widget.routeMode == MapRouteMode.emergency;
+        final coreColor = isEmergency
+            ? const Color(0xFFEA4335)
+            : (widget.routeMode == MapRouteMode.alternative &&
+                    widget.blockedPoints.isEmpty
+                ? AppTheme.warningAmber
+                : const Color(0xFF4285F4));
+
+        // Dış koyu Google Navigation bordürü
+        polylines.add(
+          gmaps.Polyline(
+            polylineId: const gmaps.PolylineId('active_route_casing'),
+            points: gPts,
+            width: isEmergency ? 10 : 9,
+            color: _activeRouteCasingColor,
+            startCap: gmaps.Cap.roundCap,
+            endCap: gmaps.Cap.roundCap,
+            jointType: gmaps.JointType.round,
+            zIndex: 10,
+          ),
+        );
+
+        // İç parlak Google Navigation çekirdek çizgisi
+        polylines.add(
+          gmaps.Polyline(
+            polylineId: const gmaps.PolylineId('active_route_core'),
+            points: gPts,
+            width: isEmergency ? 6 : 5,
+            color: coreColor,
+            startCap: gmaps.Cap.roundCap,
+            endCap: gmaps.Cap.roundCap,
+            jointType: gmaps.JointType.round,
+            zIndex: 11,
+          ),
+        );
+      }
+    }
+
+    return polylines;
+  }
+
+  Set<gmaps.Circle> _buildGoogleCircles() {
+    final gps = widget.deviceGpsLocation;
+    if (gps == null) return const <gmaps.Circle>{};
+    final radiusMeters = (widget.deviceGpsAccuracyMeters ?? 15.0).clamp(8.0, 120.0);
+    return <gmaps.Circle>{
+      gmaps.Circle(
+        circleId: const gmaps.CircleId('device_gps_accuracy'),
+        center: gmaps.LatLng(gps.lat, gps.lng),
+        radius: radiusMeters,
+        fillColor: const Color(0xFF4285F4).withValues(alpha: 0.14),
+        strokeColor: const Color(0xFF1A73E8).withValues(alpha: 0.35),
+        strokeWidth: 1,
+        zIndex: 1,
+      ),
+    };
+  }
+
+  Future<void> _rebuildGoogleMarkers() async {
+    final gen = ++_markerBuildGen;
+    final nextMarkers = <gmaps.Marker>{};
+
+    // 1. Öğrenci durakları
+    for (final student in widget.students) {
+      final isSkipped = widget.skippedStudentIds.contains(student.id);
+      final orderIdx = widget.orderedStopIds.indexOf(student.id);
+      final order = (!isSkipped && orderIdx >= 0) ? orderIdx + 1 : null;
+      final isBoarded =
+          !isSkipped && widget.boardedStudentIds.contains(student.id);
+      final isNext = !isSkipped && widget.nextPendingStudentId == student.id;
+
+      final icon = await GoogleMapsPinFactory.studentStopPin(
+        order: order,
+        isSkipped: isSkipped,
+        isBoarded: isBoarded,
+        isNext: isNext,
+        hasHealthAlert: student.hasHealthAlert,
+      );
+
+      nextMarkers.add(
+        gmaps.Marker(
+          markerId: gmaps.MarkerId('student_${student.id}'),
+          position: gmaps.LatLng(student.lat, student.lng),
+          icon: icon,
+          anchor: const Offset(0.5, 0.5),
+          zIndexInt: isSkipped ? 2 : (isNext ? 8 : 5),
+          consumeTapEvents: true,
+          onTap: () => widget.onStudentTap?.call(student),
+        ),
+      );
+    }
+
+    // 2. Hastaneler
+    if (widget.showHospitals) {
+      for (final hospital in widget.hospitals) {
+        final isTarget = widget.recommendedHospitalId == hospital.id;
+        final icon = await GoogleMapsPinFactory.hospitalPin(isTarget: isTarget);
+        nextMarkers.add(
+          gmaps.Marker(
+            markerId: gmaps.MarkerId('hospital_${hospital.id}'),
+            position: gmaps.LatLng(hospital.lat, hospital.lng),
+            icon: icon,
+            anchor: const Offset(0.5, 0.5),
+            zIndexInt: isTarget ? 9 : 4,
+            consumeTapEvents: true,
+            onTap: () => widget.onHospitalTap?.call(hospital),
+          ),
+        );
+      }
+    }
+
+    // 3. Okul
+    final schoolIcon = await GoogleMapsPinFactory.schoolPin();
+    nextMarkers.add(
+      gmaps.Marker(
+        markerId: const gmaps.MarkerId('school'),
+        position: gmaps.LatLng(widget.school.lat, widget.school.lng),
+        icon: schoolIcon,
+        anchor: const Offset(0.5, 0.65),
+        zIndexInt: 7,
+        consumeTapEvents: true,
+        onTap: () => widget.onSchoolTap?.call(),
+      ),
+    );
+
+    // 4. Yol engelleri
+    for (var i = 0; i < widget.blockedPoints.length; i++) {
+      final obs = widget.blockedPoints[i];
+      final icon = await GoogleMapsPinFactory.obstaclePin(
+        isHeavyTraffic: obs.isHeavyTraffic,
+      );
+      nextMarkers.add(
+        gmaps.Marker(
+          markerId: gmaps.MarkerId('obstacle_$i'),
+          position: gmaps.LatLng(obs.lat, obs.lng),
+          icon: icon,
+          anchor: const Offset(0.5, 0.5),
+          zIndexInt: 8,
+          consumeTapEvents: true,
+          onTap: () => widget.onBlockedPointTap?.call(i, obs),
+        ),
+      );
+    }
+
+    // 5. Servis aracı
+    final busIcon = await GoogleMapsPinFactory.busPin(
+      plate: widget.driverPlate,
+      isEmergency: widget.routeMode == MapRouteMode.emergency,
+    );
+    nextMarkers.add(
+      gmaps.Marker(
+        markerId: const gmaps.MarkerId('bus'),
+        position: gmaps.LatLng(widget.busLocation.lat, widget.busLocation.lng),
+        icon: busIcon,
+        anchor: const Offset(0.5, 0.65),
+        zIndexInt: 12,
+        consumeTapEvents: true,
+        onTap: () => widget.onBusTap?.call(),
+      ),
+    );
+
+    // 6. Seçici iğnesi
+    if (widget.pickerPinLocation != null) {
+      nextMarkers.add(
+        gmaps.Marker(
+          markerId: const gmaps.MarkerId('picker_pin'),
+          position: gmaps.LatLng(
+            widget.pickerPinLocation!.lat,
+            widget.pickerPinLocation!.lng,
+          ),
+          zIndexInt: 14,
+        ),
+      );
+    }
+
+    if (!mounted || gen != _markerBuildGen) return;
+    setState(() => _googleMarkers = nextMarkers);
+  }
+
+  // ---------------------------------------------------------------------------
+  // YEDEK VE TEST KATMANI (Google Navigation çift bordürlü FlutterMap)
+  // ---------------------------------------------------------------------------
   List<Polyline> _buildPolylines() {
     final lines = <Polyline>[];
     final oldPoints = _toLatLngList(widget.previousPolyline);
@@ -232,35 +540,35 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     final extraTrailPoints = _toLatLngList(widget.completedTrailPolyline);
     final busLatLng = LatLng(widget.busLocation.lat, widget.busLocation.lng);
 
-    // 1) Eski rota her zaman altta ve kesikli soluk gri çizilir
     if (oldPoints.length >= 2) {
       lines.add(
         Polyline(
           points: oldPoints,
           strokeWidth: 4.5,
           color: AppTheme.oldRouteGrey,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
           pattern: StrokePattern.dashed(segments: const [12, 8]),
         ),
       );
     }
 
-    // 2) Orta yolda rota değişse bile daha önce geçilmiş sokaklar soluk kalır
     if (widget.fadePassedRoute &&
         widget.routeMode != MapRouteMode.emergency &&
         extraTrailPoints.length >= 2) {
       lines.add(
         Polyline(
           points: extraTrailPoints,
-          strokeWidth: 4.6,
+          strokeWidth: 4.8,
           color: AppTheme.passedRouteFaded.withValues(alpha: 0.72),
-          borderStrokeWidth: 1.2,
-          borderColor: Colors.white.withValues(alpha: 0.45),
+          borderStrokeWidth: 1.4,
+          borderColor: const Color(0xFF64748B).withValues(alpha: 0.5),
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
         ),
       );
     }
 
-    // 3) Aktif karar destek rotası:
-    //    Geçilen kısım Google Maps gibi soluk, kalan kısım canlı renkte çizilir
     if (activePoints.length >= 2) {
       final shouldSplit =
           widget.fadePassedRoute && widget.routeMode != MapRouteMode.emergency;
@@ -272,10 +580,12 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         lines.add(
           Polyline(
             points: split.passed,
-            strokeWidth: 4.6,
+            strokeWidth: 4.8,
             color: AppTheme.passedRouteFaded.withValues(alpha: 0.72),
-            borderStrokeWidth: 1.2,
-            borderColor: Colors.white.withValues(alpha: 0.45),
+            borderStrokeWidth: 1.4,
+            borderColor: const Color(0xFF64748B).withValues(alpha: 0.5),
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
           ),
         );
       }
@@ -284,10 +594,13 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         lines.add(
           Polyline(
             points: split.remaining,
-            strokeWidth: widget.routeMode == MapRouteMode.emergency ? 6.0 : 5.2,
+            strokeWidth: widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.4,
             color: _activeRouteColor,
-            borderStrokeWidth: 2.0,
-            borderColor: Colors.white.withValues(alpha: 0.9),
+            borderStrokeWidth:
+                widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.6,
+            borderColor: _activeRouteCasingColor,
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
           ),
         );
       }
@@ -299,7 +612,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
   List<Marker> _buildMarkers() {
     final markers = <Marker>[];
 
-    // 1. Atlanan öğrenci durakları (en altta kalsın ki aktif duraklar kapanmasın)
     for (final student in widget.students) {
       if (!widget.skippedStudentIds.contains(student.id)) continue;
       markers.add(
@@ -323,7 +635,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 2. Alınacak ve servise binmiş öğrenci durakları
     for (final student in widget.students) {
       if (widget.skippedStudentIds.contains(student.id)) continue;
       final orderIdx = widget.orderedStopIds.indexOf(student.id);
@@ -352,7 +663,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 3. Hastaneler
     if (widget.showHospitals) {
       for (final hospital in widget.hospitals) {
         final isTarget = widget.recommendedHospitalId == hospital.id;
@@ -365,7 +675,8 @@ class _ServiceMapViewState extends State<ServiceMapView> {
               child: HospitalMarkerPin(
                 hospitalId: hospital.id,
                 isRecommendedTarget: isTarget,
-                isSelected: widget.selectedMarkerId == 'hospital_${hospital.id}',
+                isSelected:
+                    widget.selectedMarkerId == 'hospital_${hospital.id}',
                 onTap: () => widget.onHospitalTap?.call(hospital),
               ),
             ),
@@ -374,7 +685,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       }
     }
 
-    // 4. Okul
     markers.add(
       Marker(
         point: LatLng(widget.school.lat, widget.school.lng),
@@ -388,7 +698,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       ),
     );
 
-    // 5. Yol engelleri (yol kapalı / yoğun trafik)
     for (var i = 0; i < widget.blockedPoints.length; i++) {
       final obstacle = widget.blockedPoints[i];
       markers.add(
@@ -408,7 +717,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 6. Gercek Telefon GPS Mavi Noktasi ve Dogruluk Halkasi (Google Haritalar tarzi)
     if (widget.deviceGpsLocation != null) {
       final acc = (widget.deviceGpsAccuracyMeters ?? 12.0).clamp(6.0, 60.0);
       final haloDiameter = (acc * 2.1).clamp(44.0, 96.0);
@@ -444,7 +752,8 @@ class _ServiceMapViewState extends State<ServiceMapView> {
                       border: Border.all(color: Colors.white, width: 3),
                       boxShadow: [
                         BoxShadow(
-                          color: const Color(0xFF1A73E8).withValues(alpha: 0.45),
+                          color:
+                              const Color(0xFF1A73E8).withValues(alpha: 0.45),
                           blurRadius: 8,
                           spreadRadius: 1,
                         ),
@@ -459,7 +768,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
-    // 7. Servis aracı (en üstte)
     markers.add(
       Marker(
         point: LatLng(widget.busLocation.lat, widget.busLocation.lng),
@@ -475,7 +783,6 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       ),
     );
 
-    // 8. Durak konum secici ignesi (varsa)
     if (widget.pickerPinLocation != null) {
       markers.add(
         Marker(
@@ -500,6 +807,40 @@ class _ServiceMapViewState extends State<ServiceMapView> {
 
   @override
   Widget build(BuildContext context) {
+    if (_useNativeGoogleMap) {
+      return gmaps.GoogleMap(
+        key: const Key('decisionflow_google_map'),
+        initialCameraPosition: gmaps.CameraPosition(
+          target: gmaps.LatLng(
+            widget.initialCenter.latitude,
+            widget.initialCenter.longitude,
+          ),
+          zoom: widget.initialZoom,
+        ),
+        mapType: widget.satelliteEnabled
+            ? gmaps.MapType.hybrid
+            : gmaps.MapType.normal,
+        trafficEnabled: widget.trafficEnabled,
+        buildingsEnabled: true,
+        indoorViewEnabled: false,
+        myLocationEnabled: true,
+        myLocationButtonEnabled: false,
+        zoomControlsEnabled: false,
+        mapToolbarEnabled: false,
+        compassEnabled: false,
+        polylines: _buildGooglePolylines(),
+        markers: _googleMarkers,
+        circles: _buildGoogleCircles(),
+        onMapCreated: (ctrl) {
+          _googleMapController = ctrl;
+        },
+        onTap: (pt) =>
+            widget.onMapTap?.call(LatLng(pt.latitude, pt.longitude)),
+        onLongPress: (pt) =>
+            widget.onMapLongPress?.call(LatLng(pt.latitude, pt.longitude)),
+      );
+    }
+
     return FlutterMap(
       key: const Key('decisionflow_flutter_map'),
       mapController: widget.mapController,
@@ -515,16 +856,16 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         onTap: (_, point) => widget.onMapTap?.call(point),
         onLongPress: (_, point) => widget.onMapLongPress?.call(point),
       ),
-      // Görevde tanımlanan katman sırası:
-      // 1. TileLayer (OSM) -> 2. PolylineLayer (Eski ve Yeni Rota) -> 3. MarkerLayer (Duraklar ve Hastaneler)
       children: [
         TileLayer(
-          urlTemplate:
-              'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-          subdomains: const ['a', 'b', 'c', 'd'],
+          urlTemplate: widget.satelliteEnabled
+              ? 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+              : 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+          subdomains:
+              widget.satelliteEnabled ? const [] : const ['a', 'b', 'c', 'd'],
           userAgentPackageName: 'com.decisionflow.guvenservis',
-          maxNativeZoom: 19,
-          retinaMode: true,
+          maxNativeZoom: widget.satelliteEnabled ? 18 : 19,
+          retinaMode: !widget.satelliteEnabled,
           tileProvider: _effectiveTileProvider,
         ),
         PolylineLayer(

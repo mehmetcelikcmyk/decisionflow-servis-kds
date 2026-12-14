@@ -7,6 +7,7 @@ import '../services/phone_dialer_service.dart';
 import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/driver_bottom_summary_card.dart';
+import '../widgets/google_maps_pin_factory.dart';
 import '../widgets/map_info_bubble.dart';
 import '../widgets/service_map_view.dart';
 
@@ -28,14 +29,20 @@ class DriverMapScreen extends StatefulWidget {
 
 class _DriverMapScreenState extends State<DriverMapScreen> {
   final MapController _mapController = MapController();
+  final ValueNotifier<MapCameraRequest?> _cameraRequest =
+      ValueNotifier<MapCameraRequest?>(null);
+  int _cameraSeq = 0;
 
   bool _isObstacleMode = false;
+  bool _satelliteEnabled = false;
+  final bool _trafficEnabled = true;
   String? _selectedMarkerId;
   String? _selectedMarkerType;
   int? _selectedEntityId;
 
   @override
   void dispose() {
+    _cameraRequest.dispose();
     _mapController.dispose();
     super.dispose();
   }
@@ -58,6 +65,13 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
   }
 
   void _moveCamera(LatLng target, double zoom) {
+    _cameraSeq++;
+    _cameraRequest.value = MapCameraRequest(
+      lat: target.latitude,
+      lng: target.longitude,
+      zoom: zoom,
+      seq: _cameraSeq,
+    );
     try {
       _mapController.move(target, zoom);
     } catch (_) {}
@@ -773,6 +787,9 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
             selectedMarkerId: _selectedMarkerId,
             deviceGpsLocation: ctrl.deviceGpsLocation,
             deviceGpsAccuracyMeters: ctrl.deviceGpsAccuracyMeters,
+            satelliteEnabled: _satelliteEnabled,
+            trafficEnabled: _trafficEnabled,
+            cameraRequest: _cameraRequest,
             mapController: _mapController,
             tileProvider: widget.tileProvider,
             onMapTap: _handleMapTap,
@@ -961,6 +978,20 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
           bottom: 186,
           child: Column(
             children: [
+              _RoundMapFab(
+                buttonKey: const Key('map_toggle_layer_button'),
+                icon: _satelliteEnabled
+                    ? Icons.map_rounded
+                    : Icons.layers_rounded,
+                backgroundColor:
+                    _satelliteEnabled ? AppTheme.primaryBlue : Colors.white,
+                foregroundColor:
+                    _satelliteEnabled ? Colors.white : AppTheme.textPrimary,
+                onPressed: () {
+                  setState(() => _satelliteEnabled = !_satelliteEnabled);
+                },
+              ),
+              const SizedBox(height: 10),
               _RoundMapFab(
                 buttonKey: const Key('map_toggle_obstacle_mode_button'),
                 icon: _isObstacleMode
