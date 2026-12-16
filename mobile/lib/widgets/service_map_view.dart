@@ -51,6 +51,10 @@ class ServiceMapView extends StatefulWidget {
     this.showHospitals = true,
     this.satelliteEnabled = false,
     this.trafficEnabled = true,
+    this.routeCandidates = const [],
+    this.selectedRouteCandidateId,
+    this.onSelectRouteCandidate,
+    this.mapPadding = const EdgeInsets.fromLTRB(0, 76, 0, 174),
     this.cameraRequest,
     this.mapController,
     this.tileProvider,
@@ -94,6 +98,10 @@ class ServiceMapView extends StatefulWidget {
   final bool showHospitals;
   final bool satelliteEnabled;
   final bool trafficEnabled;
+  final List<RouteCandidateModel> routeCandidates;
+  final String? selectedRouteCandidateId;
+  final void Function(String candidateId)? onSelectRouteCandidate;
+  final EdgeInsets mapPadding;
   final ValueListenable<MapCameraRequest?>? cameraRequest;
   final MapController? mapController;
   final TileProvider? tileProvider;
@@ -175,9 +183,13 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     final ctrl = _googleMapController;
     if (req == null || !_useNativeGoogleMap || ctrl == null) return;
     ctrl.animateCamera(
-      gmaps.CameraUpdate.newLatLngZoom(
-        gmaps.LatLng(req.lat, req.lng),
-        req.zoom,
+      gmaps.CameraUpdate.newCameraPosition(
+        gmaps.CameraPosition(
+          target: gmaps.LatLng(req.lat, req.lng),
+          zoom: req.zoom,
+          tilt: req.tilt,
+          bearing: req.bearing,
+        ),
       ),
     );
   }
@@ -327,6 +339,51 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
+    // 0) Sefer oncesi KDS alternatif aday rotalar:
+    //    Alt katmandan uste dogru artan puan sirasiyla ve farkli kalinliklarla cizilir.
+    //    Boylece ortak cadde kesimlerinde ust uste binseler bile tum katman renkleri gorunur,
+    //    secili/onerilen KDS rotasi ise daima en ust katmanda yer alir.
+    RouteCandidateModel? selectedCandidate;
+    if (widget.routeCandidates.isNotEmpty &&
+        widget.routeMode != MapRouteMode.emergency) {
+      final unselected = <RouteCandidateModel>[];
+      for (final c in widget.routeCandidates) {
+        if (c.id == widget.selectedRouteCandidateId) {
+          selectedCandidate = c;
+        } else {
+          unselected.add(c);
+        }
+      }
+      selectedCandidate ??= widget.routeCandidates.firstWhere(
+        (c) => c.isRecommended,
+        orElse: () => widget.routeCandidates.first,
+      );
+      unselected.sort((a, b) => a.kdsScore.compareTo(b.kdsScore));
+
+      for (var idx = 0; idx < unselected.length; idx++) {
+        final cand = unselected[idx];
+        final pts = _toLatLngList(cand.polyline);
+        if (pts.length < 2) continue;
+        // En alt katman daha genis (14px), orta katman 10px, en ust secili rota 5-7px
+        final widthPx = idx == 0 ? 14 : 10;
+        final zLayer = idx == 0 ? 6 : 8;
+        polylines.add(
+          gmaps.Polyline(
+            polylineId: gmaps.PolylineId('kds_candidate_${cand.id}'),
+            points: _toGoogleLatLngList(pts),
+            width: widthPx,
+            color: cand.color.withValues(alpha: idx == 0 ? 0.68 : 0.82),
+            startCap: gmaps.Cap.roundCap,
+            endCap: gmaps.Cap.roundCap,
+            jointType: gmaps.JointType.round,
+            zIndex: zLayer,
+            consumeTapEvents: widget.onSelectRouteCandidate != null,
+            onTap: () => widget.onSelectRouteCandidate?.call(cand.id),
+          ),
+        );
+      }
+    }
+
     if (activePoints.length >= 2) {
       final shouldSplit =
           widget.fadePassedRoute && widget.routeMode != MapRouteMode.emergency;
@@ -352,28 +409,33 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       if (split.remaining.length >= 2) {
         final gPts = _toGoogleLatLngList(split.remaining);
         final isEmergency = widget.routeMode == MapRouteMode.emergency;
+        final topCasingColor = selectedCandidate != null && !isEmergency
+            ? selectedCandidate.casingColor
+            : _activeRouteCasingColor;
         final coreColor = isEmergency
             ? const Color(0xFFEA4335)
-            : (widget.routeMode == MapRouteMode.alternative &&
-                    widget.blockedPoints.isEmpty
-                ? AppTheme.warningAmber
-                : const Color(0xFF4285F4));
+            : (selectedCandidate != null
+                ? selectedCandidate.color
+                : (widget.routeMode == MapRouteMode.alternative &&
+                        widget.blockedPoints.isEmpty
+                    ? AppTheme.warningAmber
+                    : const Color(0xFF4285F4)));
 
-        // Dış koyu Google Navigation bordürü
+        // Dış koyu Google Navigation bordürü (en üst katman zIndex 11-12)
         polylines.add(
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_casing'),
             points: gPts,
-            width: isEmergency ? 10 : 9,
-            color: _activeRouteCasingColor,
+            width: isEmergency ? 10 : (selectedCandidate != null ? 7 : 9),
+            color: topCasingColor,
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
             jointType: gmaps.JointType.round,
-            zIndex: 10,
+            zIndex: 11,
           ),
         );
 
-        // İç parlak Google Navigation çekirdek çizgisi
+        // İç parlak Google Navigation çekirdek çizgisi (en üst katman)
         polylines.add(
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_core'),
@@ -383,7 +445,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
             jointType: gmaps.JointType.round,
-            zIndex: 11,
+            zIndex: 12,
           ),
         );
       }
@@ -569,6 +631,41 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       );
     }
 
+    // Yedek katmanda da gercek calisma modunda (tileProvider == null) KDS katmanlarini sirayla ciz
+    RouteCandidateModel? selectedFallbackCandidate;
+    if (widget.tileProvider == null &&
+        widget.routeCandidates.isNotEmpty &&
+        widget.routeMode != MapRouteMode.emergency) {
+      final unselected = <RouteCandidateModel>[];
+      for (final c in widget.routeCandidates) {
+        if (c.id == widget.selectedRouteCandidateId) {
+          selectedFallbackCandidate = c;
+        } else {
+          unselected.add(c);
+        }
+      }
+      selectedFallbackCandidate ??= widget.routeCandidates.firstWhere(
+        (c) => c.isRecommended,
+        orElse: () => widget.routeCandidates.first,
+      );
+      unselected.sort((a, b) => a.kdsScore.compareTo(b.kdsScore));
+
+      for (var idx = 0; idx < unselected.length; idx++) {
+        final cand = unselected[idx];
+        final pts = _toLatLngList(cand.polyline);
+        if (pts.length < 2) continue;
+        lines.add(
+          Polyline(
+            points: pts,
+            strokeWidth: idx == 0 ? 11.5 : 8.4,
+            color: cand.color.withValues(alpha: idx == 0 ? 0.65 : 0.80),
+            strokeCap: StrokeCap.round,
+            strokeJoin: StrokeJoin.round,
+          ),
+        );
+      }
+    }
+
     if (activePoints.length >= 2) {
       final shouldSplit =
           widget.fadePassedRoute && widget.routeMode != MapRouteMode.emergency;
@@ -594,11 +691,15 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         lines.add(
           Polyline(
             points: split.remaining,
-            strokeWidth: widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.4,
-            color: _activeRouteColor,
+            strokeWidth: widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.2,
+            color: selectedFallbackCandidate != null
+                ? selectedFallbackCandidate.color
+                : _activeRouteColor,
             borderStrokeWidth:
-                widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.6,
-            borderColor: _activeRouteCasingColor,
+                widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.2,
+            borderColor: selectedFallbackCandidate != null
+                ? selectedFallbackCandidate.casingColor
+                : _activeRouteCasingColor,
             strokeCap: StrokeCap.round,
             strokeJoin: StrokeJoin.round,
           ),
@@ -823,11 +924,14 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         trafficEnabled: widget.trafficEnabled,
         buildingsEnabled: true,
         indoorViewEnabled: false,
-        myLocationEnabled: true,
+        myLocationEnabled: false,
         myLocationButtonEnabled: false,
         zoomControlsEnabled: false,
         mapToolbarEnabled: false,
-        compassEnabled: false,
+        compassEnabled: true,
+        tiltGesturesEnabled: true,
+        rotateGesturesEnabled: true,
+        padding: widget.mapPadding,
         polylines: _buildGooglePolylines(),
         markers: _googleMarkers,
         circles: _buildGoogleCircles(),

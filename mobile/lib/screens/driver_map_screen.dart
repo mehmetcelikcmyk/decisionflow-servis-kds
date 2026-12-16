@@ -36,15 +36,55 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
   bool _isObstacleMode = false;
   bool _satelliteEnabled = false;
   final bool _trafficEnabled = true;
+  double? _lastFollowedLat;
+  double? _lastFollowedLng;
+  bool _wasNavActive = false;
   String? _selectedMarkerId;
   String? _selectedMarkerType;
   int? _selectedEntityId;
 
   @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerUpdated);
+  }
+
+  @override
+  void didUpdateWidget(covariant DriverMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onControllerUpdated);
+      widget.controller.addListener(_onControllerUpdated);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.removeListener(_onControllerUpdated);
     _cameraRequest.dispose();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _onControllerUpdated() {
+    if (!mounted) return;
+    final ctrl = widget.controller;
+    if (ctrl.isInAppNavigationActive) {
+      final bus = ctrl.busLocation;
+      final moved = _lastFollowedLat == null ||
+          _lastFollowedLng == null ||
+          (bus.lat - _lastFollowedLat!).abs() > 0.00012 ||
+          (bus.lng - _lastFollowedLng!).abs() > 0.00012 ||
+          !_wasNavActive;
+      if (moved) {
+        _wasNavActive = true;
+        _lastFollowedLat = bus.lat;
+        _lastFollowedLng = bus.lng;
+        _focusInAppCockpit();
+      }
+    } else if (_wasNavActive) {
+      _wasNavActive = false;
+    }
   }
 
   void _clearSelection() {
@@ -64,17 +104,40 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
     });
   }
 
-  void _moveCamera(LatLng target, double zoom) {
+  void _moveCamera(
+    LatLng target,
+    double zoom, {
+    double tilt = 0.0,
+    double bearing = 0.0,
+  }) {
     _cameraSeq++;
     _cameraRequest.value = MapCameraRequest(
       lat: target.latitude,
       lng: target.longitude,
       zoom: zoom,
       seq: _cameraSeq,
+      tilt: tilt,
+      bearing: bearing,
     );
     try {
       _mapController.move(target, zoom);
     } catch (_) {}
+  }
+
+  void _focusInAppCockpit() {
+    final ctrl = widget.controller;
+    final bus = ctrl.busLocation;
+    _moveCamera(
+      LatLng(bus.lat, bus.lng),
+      ctrl.is3dCockpitEnabled ? 17.2 : 15.6,
+      tilt: ctrl.is3dCockpitEnabled ? 54.0 : 0.0,
+      bearing: ctrl.is3dCockpitEnabled ? ctrl.currentHeadingDegrees : 0.0,
+    );
+  }
+
+  void _handleToggle3dCockpit() {
+    widget.controller.toggle3dCockpitMode();
+    _focusInAppCockpit();
   }
 
   void _recenterOverview() {
@@ -480,13 +543,11 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
     final notifiedCount = await widget.controller.startTrip();
     if (!mounted) return;
     _clearSelection();
-    final next = widget.controller.nextPendingStudent;
-    if (next != null) {
-      _moveCamera(LatLng(next.lat, next.lng), 15.0);
-    }
+    _focusInAppCockpit();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 156),
         duration: const Duration(seconds: 2),
         backgroundColor: AppTheme.savingsGreen,
         content: Text('$notifiedCount öğrenciye sefer bildirimi gönderildi.'),
@@ -504,6 +565,26 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
     final next = widget.controller.nextPendingStudent;
     if (next == null) return;
     await widget.controller.toggleStudentBoarded(next.id);
+    if (!mounted) return;
+    await widget.controller.refreshInAppNavigationSteps();
+    if (!mounted) return;
+    _focusInAppCockpit();
+  }
+
+  void _handleBoardLockedTap() {
+    final dist = widget.controller.nextStudentDistanceLabel ?? 'uzak mesafe';
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(14, 0, 14, 156),
+          duration: const Duration(seconds: 2),
+          content: Text(
+            'Durağa henüz $dist var. Yaklaşınca aktif olur, manuel onay için basılı tutun.',
+          ),
+        ),
+      );
   }
 
   Future<void> _handleSkipNextStudent() async {
@@ -758,9 +839,9 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
 
     final gpsStatusLabel = ctrl.isLiveGpsEnabled
         ? (ctrl.deviceGpsAccuracyMeters != null
-            ? 'Canlı GPS ±${ctrl.deviceGpsAccuracyMeters!.toStringAsFixed(0)} m'
-            : 'Canlı GPS Aktif')
-        : '${ctrl.estimatedSchoolArrivalMin.toStringAsFixed(0)} dk • ${ctrl.remainingDistanceKm.toStringAsFixed(1)} km';
+            ? 'Canlı GPS ±${ctrl.deviceGpsAccuracyMeters!.toStringAsFixed(0)} m • ${ctrl.liveTrafficBadgeText}'
+            : 'Canlı GPS Aktif • ${ctrl.liveTrafficBadgeText}')
+        : '${ctrl.estimatedSchoolArrivalMin.toStringAsFixed(0)} dk • ${ctrl.remainingDistanceKm.toStringAsFixed(1)} km • ${ctrl.liveTrafficBadgeText}';
 
     return SizedBox.expand(
       child: Stack(
@@ -789,6 +870,17 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
             deviceGpsAccuracyMeters: ctrl.deviceGpsAccuracyMeters,
             satelliteEnabled: _satelliteEnabled,
             trafficEnabled: _trafficEnabled,
+            routeCandidates: ctrl.shouldShowRouteCandidatesOnMap
+                ? ctrl.routeCandidates
+                : const [],
+            selectedRouteCandidateId: ctrl.selectedRouteCandidateId,
+            onSelectRouteCandidate: ctrl.selectRouteCandidate,
+            mapPadding: EdgeInsets.fromLTRB(
+              0,
+              84,
+              0,
+              ctrl.shouldShowRouteCandidatesOnMap ? 246 : 178,
+            ),
             cameraRequest: _cameraRequest,
             mapController: _mapController,
             tileProvider: widget.tileProvider,
@@ -817,12 +909,18 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                   children: [
                     Expanded(
                       child: Material(
-                        color: Colors.white,
-                        elevation: 5,
-                        shadowColor: Colors.black.withValues(alpha: 0.16),
+                        color: ctrl.isInAppNavigationActive
+                            ? (isEmergency
+                                ? const Color(0xFFB91C1C)
+                                : const Color(0xFF0F6B3E))
+                            : Colors.white,
+                        elevation: 6,
+                        shadowColor: Colors.black.withValues(alpha: 0.22),
                         borderRadius: BorderRadius.circular(16),
                         child: InkWell(
-                          onTap: _focusNextStop,
+                          onTap: ctrl.isInAppNavigationActive
+                              ? _focusInAppCockpit
+                              : _focusNextStop,
                           borderRadius: BorderRadius.circular(16),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
@@ -832,23 +930,30 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                             child: Row(
                               children: [
                                 Container(
-                                  width: 36,
-                                  height: 36,
+                                  width: 40,
+                                  height: 40,
                                   decoration: BoxDecoration(
-                                    color: isEmergency
-                                        ? AppTheme.emergencyRed
-                                            .withValues(alpha: 0.12)
-                                        : const Color(0xFFE8F0FE),
+                                    color: ctrl.isInAppNavigationActive
+                                        ? Colors.white.withValues(alpha: 0.18)
+                                        : (isEmergency
+                                            ? AppTheme.emergencyRed
+                                                .withValues(alpha: 0.12)
+                                            : const Color(0xFFE8F0FE)),
                                     borderRadius: BorderRadius.circular(11),
                                   ),
                                   child: Icon(
-                                    isEmergency
-                                        ? Icons.local_hospital_rounded
-                                        : Icons.turn_right_rounded,
-                                    color: isEmergency
-                                        ? AppTheme.emergencyRed
-                                        : AppTheme.primaryBlue,
-                                    size: 21,
+                                    ctrl.isInAppNavigationActive
+                                        ? (ctrl.currentNavigationStep?.icon ??
+                                            Icons.navigation_rounded)
+                                        : (isEmergency
+                                            ? Icons.local_hospital_rounded
+                                            : Icons.turn_right_rounded),
+                                    color: ctrl.isInAppNavigationActive
+                                        ? Colors.white
+                                        : (isEmergency
+                                            ? AppTheme.emergencyRed
+                                            : AppTheme.primaryBlue),
+                                    size: 23,
                                   ),
                                 ),
                                 const SizedBox(width: 10),
@@ -858,15 +963,20 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        isEmergency
-                                            ? emergencyHospital.name
-                                            : ctrl.school.name,
+                                        ctrl.isInAppNavigationActive
+                                            ? '${ctrl.currentTurnDistanceLabel.isNotEmpty ? "${ctrl.currentTurnDistanceLabel} • " : ""}'
+                                                '${ctrl.currentNavigationStep?.instruction ?? (isEmergency ? emergencyHospital.name : (ctrl.nextPendingStudent?.stopName ?? ctrl.school.name))}'
+                                            : (isEmergency
+                                                ? emergencyHospital.name
+                                                : ctrl.school.name),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
+                                        style: TextStyle(
                                           fontSize: 13.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: AppTheme.textPrimary,
+                                          fontWeight: FontWeight.w900,
+                                          color: ctrl.isInAppNavigationActive
+                                              ? Colors.white
+                                              : AppTheme.textPrimary,
                                         ),
                                       ),
                                       Row(
@@ -874,34 +984,51 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                                           Icon(
                                             Icons.circle,
                                             size: 7,
-                                            color: ctrl.isLiveGpsEnabled
-                                                ? AppTheme.savingsGreen
-                                                : AppTheme.primaryBlue,
+                                            color: ctrl.isInAppNavigationActive
+                                                ? const Color(0xFF86EFAC)
+                                                : (ctrl.isLiveGpsEnabled
+                                                    ? AppTheme.savingsGreen
+                                                    : AppTheme.primaryBlue),
                                           ),
                                           const SizedBox(width: 5),
                                           Flexible(
                                             child: Text(
-                                              gpsStatusLabel,
+                                              ctrl.isInAppNavigationActive &&
+                                                      ctrl.currentSpeedKmh >= 1
+                                                  ? '${ctrl.currentSpeedKmh.round()} km/s • $gpsStatusLabel'
+                                                  : gpsStatusLabel,
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 11.5,
                                                 fontWeight: FontWeight.w700,
-                                                color: ctrl.isLiveGpsEnabled
-                                                    ? AppTheme.savingsGreen
-                                                    : AppTheme.textSecondary,
+                                                color:
+                                                    ctrl.isInAppNavigationActive
+                                                        ? Colors.white
+                                                            .withValues(
+                                                              alpha: 0.9,
+                                                            )
+                                                        : (ctrl.isLiveGpsEnabled
+                                                            ? AppTheme
+                                                                .savingsGreen
+                                                            : AppTheme
+                                                                .textSecondary),
                                               ),
                                             ),
                                           ),
                                           if (!isEmergency &&
                                               ctrl.hasPassedRoute) ...[
                                             const SizedBox(width: 6),
-                                            const Text(
+                                            Text(
                                               '• Geçilen Yol',
                                               style: TextStyle(
                                                 fontSize: 10.5,
                                                 fontWeight: FontWeight.w700,
-                                                color: AppTheme.textSecondary,
+                                                color:
+                                                    ctrl.isInAppNavigationActive
+                                                        ? Colors.white70
+                                                        : AppTheme
+                                                            .textSecondary,
                                               ),
                                             ),
                                           ],
@@ -960,6 +1087,13 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                 ] else if (isScenarioPreview) ...[
                   const SizedBox(height: 8),
                   _ScenarioPreviewStrip(controller: ctrl),
+                ] else if (ctrl.shouldShowRouteCandidatesOnMap) ...[
+                  const SizedBox(height: 7),
+                  _KdsMapLayerLegendBar(
+                    candidates: ctrl.routeCandidates,
+                    selectedId: ctrl.selectedRouteCandidateId,
+                    onSelect: ctrl.selectRouteCandidate,
+                  ),
                 ],
                 if (_isObstacleMode) ...[
                   const SizedBox(height: 8),
@@ -975,7 +1109,7 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
         // 3. SAĞ KENAR YUVARLAK GOOGLE HARİTALAR TUŞLARI
         Positioned(
           right: 12,
-          bottom: 186,
+          bottom: ctrl.shouldShowRouteCandidatesOnMap ? 252 : 186,
           child: Column(
             children: [
               _RoundMapFab(
@@ -1072,6 +1206,17 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                   isUpdatingRoute: ctrl.isUpdatingRoute,
                   isTripStarted: ctrl.isTripStarted,
                   isTripCancelled: ctrl.isTripCancelled,
+                  isLiveGpsEnabled: ctrl.isLiveGpsEnabled,
+                  isBoardingUnlocked: ctrl.isBoardingUnlockedByProximity,
+                  is3dCockpitEnabled: ctrl.is3dCockpitEnabled,
+                  routeCandidates: ctrl.shouldShowRouteCandidatesOnMap
+                      ? ctrl.routeCandidates
+                      : const [],
+                  selectedRouteCandidateId: ctrl.selectedRouteCandidateId,
+                  onSelectRouteCandidate: ctrl.selectRouteCandidate,
+                  nextStudentDistanceLabel: ctrl.nextStudentDistanceLabel,
+                  liveTrafficBadgeText: ctrl.liveTrafficBadgeText,
+                  optimizationGoalLabel: ctrl.activeOptimizationGoalLabel,
                   busCapacity: ctrl.busCapacity,
                   activeEmergencyHospital: emergencyHospital,
                   scenarioOverlay: scenario,
@@ -1079,10 +1224,12 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                   onStartTrip: _handleStartTrip,
                   onStopTrip: _handleStopTrip,
                   onBoardNextStudent: _handleBoardNextStudent,
+                  onBoardLockedTap: _handleBoardLockedTap,
                   onSkipNextStudent: _handleSkipNextStudent,
                   onShowStudentEtaList: _showStudentEtaSheet,
                   onClearEmergency:
                       isEmergency ? ctrl.clearEmergencyMode : null,
+                  onToggle3dCockpit: _handleToggle3dCockpit,
                 ),
         ),
       ],
@@ -1330,6 +1477,93 @@ class _ScenarioPreviewStrip extends StatelessWidget {
               style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
               child: const Text('Kapat'),
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _KdsMapLayerLegendBar extends StatelessWidget {
+  const _KdsMapLayerLegendBar({
+    required this.candidates,
+    required this.selectedId,
+    required this.onSelect,
+  });
+
+  final List<RouteCandidateModel> candidates;
+  final String selectedId;
+  final void Function(String id) onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.95),
+      elevation: 3,
+      shadowColor: Colors.black.withValues(alpha: 0.14),
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        key: const Key('kds_map_layer_legend_bar'),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.layers_outlined,
+              size: 15,
+              color: AppTheme.textSecondary,
+            ),
+            const SizedBox(width: 6),
+            const Text(
+              'KDS Katmanları',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textSecondary,
+              ),
+            ),
+            const Spacer(),
+            for (var i = 0; i < candidates.length; i++) ...[
+              if (i > 0) const SizedBox(width: 8),
+              InkWell(
+                onTap: () => onSelect(candidates[i].id),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: candidates[i].id == selectedId ? 11 : 8,
+                        height: candidates[i].id == selectedId ? 11 : 8,
+                        decoration: BoxDecoration(
+                          color: candidates[i].color,
+                          shape: BoxShape.circle,
+                          border: candidates[i].id == selectedId
+                              ? Border.all(color: Colors.black87, width: 1.5)
+                              : null,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        candidates[i].id == selectedId
+                            ? '${candidates[i].title} • Üst'
+                            : candidates[i].title,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: candidates[i].id == selectedId
+                              ? FontWeight.w900
+                              : FontWeight.w700,
+                          color: candidates[i].id == selectedId
+                              ? candidates[i].casingColor
+                              : AppTheme.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),

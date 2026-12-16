@@ -16,6 +16,51 @@ class GeoPointModel {
   Map<String, dynamic> toJson() => {'lat': lat, 'lng': lng};
 }
 
+/// Uygulama içi adım adım sürüş navigasyonu manevra modeli.
+class NavigationStepModel {
+  const NavigationStepModel({
+    required this.instruction,
+    required this.streetName,
+    required this.maneuverKey,
+    required this.distanceMeters,
+    required this.lat,
+    required this.lng,
+  });
+
+  final String instruction;
+  final String streetName;
+  final String maneuverKey;
+  final double distanceMeters;
+  final double lat;
+  final double lng;
+
+  IconData get icon {
+    switch (maneuverKey) {
+      case 'left':
+        return Icons.turn_left_rounded;
+      case 'slight_left':
+        return Icons.turn_slight_left_rounded;
+      case 'sharp_left':
+        return Icons.turn_sharp_left_rounded;
+      case 'right':
+        return Icons.turn_right_rounded;
+      case 'slight_right':
+        return Icons.turn_slight_right_rounded;
+      case 'sharp_right':
+        return Icons.turn_sharp_right_rounded;
+      case 'uturn':
+        return Icons.u_turn_left_rounded;
+      case 'roundabout':
+        return Icons.roundabout_right_rounded;
+      case 'arrive':
+        return Icons.flag_rounded;
+      case 'straight':
+      default:
+        return Icons.straight_rounded;
+    }
+  }
+}
+
 class SchoolModel {
   const SchoolModel({
     required this.name,
@@ -524,6 +569,62 @@ class OptimizeRouteResult {
               for (final e in rawDists.entries)
                 int.parse(e.key): (e.value as num).toDouble(),
             },
+    );
+  }
+}
+
+/// Sefer öncesi ve yeniden rotalama anında haritada katmanlı sunulan KDS aday rotası.
+class RouteCandidateModel {
+  const RouteCandidateModel({
+    required this.id,
+    required this.title,
+    required this.routeResult,
+    required this.estimatedFuelLiters,
+    required this.estimatedFuelCostTl,
+    required this.kdsScore,
+    required this.isRecommended,
+    required this.colorValue,
+    required this.casingColorValue,
+    required this.decisionReason,
+    this.sharesSameCorridor = false,
+  });
+
+  final String id; // 'fastest', 'shortest', 'eco'
+  final String title;
+  final OptimizeRouteResult routeResult;
+  final double estimatedFuelLiters;
+  final double estimatedFuelCostTl;
+  final int kdsScore;
+  final bool isRecommended;
+  final int colorValue;
+  final int casingColorValue;
+  final String decisionReason;
+  final bool sharesSameCorridor;
+
+  Color get color => Color(colorValue);
+  Color get casingColor => Color(casingColorValue);
+  double get durationMin => routeResult.totalDurationMin;
+  double get distanceKm => routeResult.totalDistanceKm;
+  List<List<double>> get polyline => routeResult.polyline;
+
+  RouteCandidateModel copyWith({
+    int? kdsScore,
+    bool? isRecommended,
+    String? decisionReason,
+    bool? sharesSameCorridor,
+  }) {
+    return RouteCandidateModel(
+      id: id,
+      title: title,
+      routeResult: routeResult,
+      estimatedFuelLiters: estimatedFuelLiters,
+      estimatedFuelCostTl: estimatedFuelCostTl,
+      kdsScore: kdsScore ?? this.kdsScore,
+      isRecommended: isRecommended ?? this.isRecommended,
+      colorValue: colorValue,
+      casingColorValue: casingColorValue,
+      decisionReason: decisionReason ?? this.decisionReason,
+      sharesSameCorridor: sharesSameCorridor ?? this.sharesSameCorridor,
     );
   }
 }

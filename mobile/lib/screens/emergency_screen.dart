@@ -218,6 +218,7 @@ class EmergencyScreen extends StatelessWidget {
                                   controller.activeRoute?.polyline ?? const [],
                               routeMode: MapRouteMode.emergency,
                               recommendedHospitalId: topRanking.hospitalId,
+                              mapPadding: const EdgeInsets.only(bottom: 30),
                               initialCenter: LatLng(
                                 controller.busLocation.lat,
                                 controller.busLocation.lng,

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:decisionflow_mobile/models/kds_models.dart';
 import 'package:decisionflow_mobile/screens/driver_map_screen.dart';
+import 'package:decisionflow_mobile/services/kds_api_service.dart';
 import 'package:decisionflow_mobile/state/kds_controller.dart';
 import 'package:decisionflow_mobile/theme/app_theme.dart';
 import 'package:decisionflow_mobile/widgets/service_map_view.dart';
@@ -31,7 +32,9 @@ class _FakeTileProvider extends TileProvider {
 
 void main() {
   Future<KdsController> createInitializedController(WidgetTester tester) async {
-    final controller = KdsController();
+    final controller = KdsController(
+      apiService: KdsApiService(useLiveBackend: false),
+    );
     addTearDown(controller.dispose);
     await tester.runAsync(controller.initialize);
     controller.loginAsDriver(plateOrCode: '27 S 1042', pin: '1234');
@@ -369,7 +372,9 @@ void main() {
   testWidgets(
     'Şoför kapasite ve gerçek okul seçimi, öğrenci ekle/çıkar ve tüm öğrenciler gelmeyince sefer iptali',
     (WidgetTester tester) async {
-      final controller = KdsController();
+      final controller = KdsController(
+        apiService: KdsApiService(useLiveBackend: false),
+      );
       addTearDown(controller.dispose);
       await tester.runAsync(controller.initialize);
 
@@ -474,6 +479,114 @@ void main() {
       expect(controller.busLocation.lat, closeTo(startLat, 1e-6));
       expect(controller.busLocation.lng, closeTo(startLng, 1e-6));
       expect(controller.activeRoute!.orderedStopIds.length, 1);
+    },
+  );
+
+  testWidgets(
+    'Canlı GPS yakınlığına göre en yakın öğrenci öne gelir, 220m dışında Alındı kilitlenir ve yaklaşınca açılır',
+    (WidgetTester tester) async {
+      final controller = await createInitializedController(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => DriverMapScreen(
+                controller: controller,
+                onOpenEmergency: () {},
+                tileProvider: _FakeTileProvider(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Seferi başlat
+      await tester.tap(find.byKey(const Key('start_trip_button')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+
+      // 1. Telefon tüm duraklara ~900 metre uzaktayken Alındı kilitli olmalı
+      controller.simulateLiveGpsPositionForTest(lat: 37.0860, lng: 37.3190);
+      await tester.pumpAndSettle();
+      expect(controller.isBoardingUnlockedByProximity, isFalse);
+
+      final farTargetId = controller.nextPendingStudent!.id;
+      await tester.tap(find.byKey(const Key('board_next_student_button')));
+      await tester.pumpAndSettle();
+      // Yanlışlıkla tek dokunuş öğrenciyi bindirmemeli
+      expect(controller.boardedStudentIdSet.contains(farTargetId), isFalse);
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      // 2. Telefon Merve Şahin durağının (37.0695, 37.3586) 40 metre yakınına geldiğinde
+      //    Merve Şahin otomatik ekrana gelmeli ve tek dokunuşla Alındı aktif olmalı
+      controller.simulateLiveGpsPositionForTest(lat: 37.0697, lng: 37.3585);
+      await tester.pumpAndSettle();
+      expect(controller.nextPendingStudent?.name, 'Merve Şahin');
+      expect(controller.isBoardingUnlockedByProximity, isTrue);
+
+      await tester.tap(find.byKey(const Key('board_next_student_button')));
+      await tester.pumpAndSettle();
+      expect(controller.boardedStudentIdSet.contains(6), isTrue);
+
+      // 3. Yakıt tasarrufu optimizasyon hedefini rotaya uygulama
+      controller.updateWhatIfParameters(
+        optimizationGoal: 'fuel',
+        roadCondition: 'normal',
+      );
+      await tester.runAsync(controller.applyWhatIfToRoute);
+      expect(controller.activeOptimizationGoal, 'fuel');
+      expect(controller.activeOptimizationGoalLabel, 'Yakıt Tasarrufu');
+    },
+  );
+
+  testWidgets(
+    'Sefer öncesi ana haritada 3 KDS aday rotası (En Hızlı, En Kısa, Ekonomik) görünür ve şoför seçtiği rotayla başlar',
+    (WidgetTester tester) async {
+      final controller = await createInitializedController(tester);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Scaffold(
+            body: ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => DriverMapScreen(
+                controller: controller,
+                onOpenEmergency: () {},
+                tileProvider: _FakeTileProvider(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Sefer başlamadan önce 3 KDS alternatif rota kartı ve katman çubuğu görünmeli
+      expect(controller.routeCandidates.length, 3);
+      expect(find.byKey(const Key('kds_map_layer_legend_bar')), findsOneWidget);
+      expect(find.byKey(const Key('kds_route_candidate_fastest')), findsOneWidget);
+      expect(find.byKey(const Key('kds_route_candidate_shortest')), findsOneWidget);
+      expect(find.byKey(const Key('kds_route_candidate_eco')), findsOneWidget);
+      expect(find.text('ÖNERİ'), findsOneWidget);
+
+      // 2. Şoför "En Kısa" aday rotayı seçtiğinde üst katman ve başlatma butonu güncellenmeli
+      await tester.tap(find.byKey(const Key('kds_route_candidate_shortest')));
+      await tester.pumpAndSettle();
+      expect(controller.selectedRouteCandidateId, 'shortest');
+      expect(controller.activeOptimizationGoal, 'distance');
+      expect(find.text('En Kısa Rotayla Başla'), findsOneWidget);
+
+      // 3. Seçili rotayla sefere başlandığında karar kartları kapanıp sürüş modu başlamalı
+      await tester.tap(find.byKey(const Key('start_trip_button')));
+      await tester.pumpAndSettle();
+      expect(controller.isTripStarted, isTrue);
+      expect(controller.isInAppNavigationActive, isTrue);
+      expect(find.byKey(const Key('kds_route_candidate_shortest')), findsNothing);
     },
   );
 }

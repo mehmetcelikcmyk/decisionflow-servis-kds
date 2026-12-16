@@ -237,11 +237,15 @@ class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
         ),
 
         // 2. UST YUZEN VELI DURUM VE SOFOR ARAMA CUBUGU
-        SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-            child: Material(
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+              child: Material(
               color: Colors.white,
               elevation: 5,
               shadowColor: Colors.black.withValues(alpha: 0.16),
@@ -331,6 +335,7 @@ class _ParentLiveMapTabState extends State<_ParentLiveMapTab> {
               ),
             ),
           ),
+        ),
         ),
 
         // 3. SAG KENAR KATMAN VE ODAK TUSLARI

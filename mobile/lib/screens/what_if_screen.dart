@@ -5,51 +5,71 @@ import '../state/kds_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/service_map_view.dart';
 
-enum _ScenarioPreset { roadBlocked, heavyTraffic, custom }
-
-class WhatIfScreen extends StatefulWidget {
+class WhatIfScreen extends StatelessWidget {
   const WhatIfScreen({super.key, required this.controller});
 
   final KdsController controller;
 
-  @override
-  State<WhatIfScreen> createState() => _WhatIfScreenState();
-}
+  static const double _dieselPricePerLiterTl = 44.5;
 
-class _WhatIfScreenState extends State<WhatIfScreen> {
-  _ScenarioPreset _selectedPreset = _ScenarioPreset.roadBlocked;
-
-  void _selectPreset(_ScenarioPreset preset) {
-    setState(() => _selectedPreset = preset);
-    switch (preset) {
-      case _ScenarioPreset.roadBlocked:
-        widget.controller.updateWhatIfParameters(
-          duration: 0.45,
-          distance: 0.25,
+  void _selectOptimizationGoal(String goal) {
+    switch (goal) {
+      case 'distance':
+        controller.updateWhatIfParameters(
+          optimizationGoal: 'distance',
+          duration: 0.15,
+          distance: 0.75,
+          occupancy: 0.10,
+          scenarioTitle: 'En Kısa Mesafe',
+        );
+      case 'fuel':
+        controller.updateWhatIfParameters(
+          optimizationGoal: 'fuel',
+          duration: 0.20,
+          distance: 0.50,
           occupancy: 0.30,
-          mainRoadBlocked: true,
-          scenarioTitle: 'Cadde Kapalı',
+          scenarioTitle: 'Yakıt Tasarrufu',
         );
-      case _ScenarioPreset.heavyTraffic:
-        widget.controller.updateWhatIfParameters(
-          duration: 0.30,
-          distance: 0.20,
-          occupancy: 0.50,
-          mainRoadBlocked: false,
-          scenarioTitle: 'Yoğun Trafik',
+      case 'time':
+        controller.updateWhatIfParameters(
+          optimizationGoal: 'time',
+          duration: 0.70,
+          distance: 0.10,
+          occupancy: 0.20,
+          scenarioTitle: 'En Hızlı Süre',
         );
-      case _ScenarioPreset.custom:
-        widget.controller.updateWhatIfParameters(
+      case 'custom':
+      default:
+        controller.updateWhatIfParameters(
+          optimizationGoal: 'custom',
           scenarioTitle: 'Özel Ağırlık',
         );
     }
-    widget.controller.runWhatIfAnalysis();
+    controller.runWhatIfAnalysis();
+  }
+
+  void _selectRoadCondition(String condition) {
+    final title = condition == 'road_closed'
+        ? 'Cadde Kapalı'
+        : (condition == 'heavy_traffic'
+            ? 'Yoğun Trafik'
+            : KdsController.optimizationGoalLabel(
+                controller.whatIfOptimizationGoal,
+              ));
+    controller.updateWhatIfParameters(
+      roadCondition: condition,
+      scenarioTitle: title,
+    );
+    controller.runWhatIfAnalysis();
   }
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = widget.controller;
+    final ctrl = controller;
     final res = ctrl.whatIfResponse;
+    final goal = ctrl.whatIfOptimizationGoal;
+    final cond = ctrl.whatIfRoadCondition;
+
     final totalW =
         ctrl.weightDuration + ctrl.weightDistance + ctrl.weightOccupancy;
     final durPct =
@@ -61,46 +81,105 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
     final basePoly = ctrl.activeRoute?.polyline ?? const <List<double>>[];
     final altPoly = ctrl.scenarioAlternativePolyline ?? basePoly;
     final scenarioPoint = ctrl.whatIfScenarioPoint;
+    final showObstacle = cond != 'normal';
 
     return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 22),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // 1. OPTIMIZASYON KRITERI SECIMI (Mesafe / Yakit / Sure / Ozel)
           Row(
             children: [
               Expanded(
-                child: _PresetChipBtn(
-                  buttonKey: const Key('preset_road_blocked'),
-                  icon: Icons.do_not_disturb_on_rounded,
-                  label: 'Cadde Kapalı',
-                  selected: _selectedPreset == _ScenarioPreset.roadBlocked,
-                  onTap: () => _selectPreset(_ScenarioPreset.roadBlocked),
+                child: _GoalTile(
+                  buttonKey: const Key('goal_distance_button'),
+                  icon: Icons.straighten_rounded,
+                  label: 'En Kısa Yol',
+                  sub: 'Mesafe',
+                  selected: goal == 'distance',
+                  accent: AppTheme.primaryBlue,
+                  onTap: () => _selectOptimizationGoal('distance'),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _PresetChipBtn(
-                  buttonKey: const Key('preset_heavy_traffic'),
-                  icon: Icons.traffic_rounded,
-                  label: 'Yoğun Trafik',
-                  selected: _selectedPreset == _ScenarioPreset.heavyTraffic,
-                  onTap: () => _selectPreset(_ScenarioPreset.heavyTraffic),
+                child: _GoalTile(
+                  buttonKey: const Key('goal_fuel_button'),
+                  icon: Icons.local_gas_station_rounded,
+                  label: 'En Az Yakıt',
+                  sub: 'Tasarruf',
+                  selected: goal == 'fuel',
+                  accent: AppTheme.savingsGreen,
+                  onTap: () => _selectOptimizationGoal('fuel'),
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
-                child: _PresetChipBtn(
+                child: _GoalTile(
+                  buttonKey: const Key('goal_time_button'),
+                  icon: Icons.bolt_rounded,
+                  label: 'En Hızlı',
+                  sub: 'Canlı Trafik',
+                  selected: goal == 'time',
+                  accent: const Color(0xFF0D47A1),
+                  onTap: () => _selectOptimizationGoal('time'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _GoalTile(
                   buttonKey: const Key('preset_custom'),
                   icon: Icons.tune_rounded,
-                  label: 'Özel Ağırlık',
-                  selected: _selectedPreset == _ScenarioPreset.custom,
-                  onTap: () => _selectPreset(_ScenarioPreset.custom),
+                  label: 'Özel',
+                  sub: 'Ağırlık',
+                  selected: goal == 'custom',
+                  accent: AppTheme.warningAmber,
+                  onTap: () => _selectOptimizationGoal('custom'),
                 ),
               ),
             ],
           ),
-          if (ctrl.whatIfMainRoadBlocked) ...[
+          const SizedBox(height: 10),
+
+          // 2. YOL VE TRAFIK SENARYOSU ("NE OLUR" KOSULU)
+          Row(
+            children: [
+              Expanded(
+                child: _ConditionChip(
+                  buttonKey: const Key('preset_normal_flow'),
+                  icon: Icons.directions_car_filled_rounded,
+                  label: 'Normal Akış',
+                  selected: cond == 'normal',
+                  color: AppTheme.savingsGreen,
+                  onTap: () => _selectRoadCondition('normal'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ConditionChip(
+                  buttonKey: const Key('preset_road_blocked'),
+                  icon: Icons.do_not_disturb_on_rounded,
+                  label: 'Cadde Kapalı',
+                  selected: cond == 'road_closed',
+                  color: AppTheme.emergencyRed,
+                  onTap: () => _selectRoadCondition('road_closed'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _ConditionChip(
+                  buttonKey: const Key('preset_heavy_traffic'),
+                  icon: Icons.traffic_rounded,
+                  label: 'Yoğun Trafik',
+                  selected: cond == 'heavy_traffic',
+                  color: AppTheme.warningAmber,
+                  onTap: () => _selectRoadCondition('heavy_traffic'),
+                ),
+              ),
+            ],
+          ),
+          if (cond == 'road_closed') ...[
             const SizedBox(height: 10),
             DropdownButtonFormField<int?>(
               key: const Key('scenario_blocked_stop_dropdown'),
@@ -136,9 +215,11 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
               },
             ),
           ],
+
+          // 3. CANLI ROTA KARSILASTIRMA HARITASI
           const SizedBox(height: 12),
           Container(
-            height: 185,
+            height: 190,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: AppTheme.cardBorder),
@@ -161,13 +242,36 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
                       showHospitals: false,
                       activePolyline: altPoly,
                       previousPolyline: basePoly,
-                      blockedPoints: [scenarioPoint],
+                      blockedPoints: showObstacle ? [scenarioPoint] : const [],
                       routeMode: MapRouteMode.alternative,
+                      mapPadding: const EdgeInsets.only(bottom: 34),
                       initialCenter: LatLng(
-                        scenarioPoint.lat,
-                        scenarioPoint.lng,
+                        (ctrl.busLocation.lat + ctrl.school.lat) / 2.0,
+                        (ctrl.busLocation.lng + ctrl.school.lng) / 2.0,
                       ),
-                      initialZoom: 12.6,
+                      initialZoom: 12.5,
+                    ),
+                  ),
+                  Positioned(
+                    top: 8,
+                    left: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF0F172A).withValues(alpha: 0.84),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        'Aktif Hedef • ${ctrl.activeOptimizationGoalLabel}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
                     ),
                   ),
                   if (res != null)
@@ -181,14 +285,14 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.94),
+                          color: Colors.white.withValues(alpha: 0.95),
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              'Mevcut ${res.baseline.durationMin.toStringAsFixed(1)} dk',
+                              'Mevcut ${res.baseline.distanceKm.toStringAsFixed(1)} km • ${res.baseline.durationMin.toStringAsFixed(0)} dk',
                               style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w700,
@@ -196,7 +300,7 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
                               ),
                             ),
                             Text(
-                              'Senaryo ${res.scenario.durationMin.toStringAsFixed(1)} dk',
+                              'Yeni ${res.scenario.distanceKm.toStringAsFixed(1)} km • ${res.scenario.durationMin.toStringAsFixed(0)} dk',
                               style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w800,
@@ -211,6 +315,8 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
               ),
             ),
           ),
+
+          // 4. AGIRLIK SURGULERI
           const SizedBox(height: 12),
           Card(
             child: Padding(
@@ -220,74 +326,119 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
                   _WeightSliderRow(
                     sliderKey: const Key('slider_duration'),
                     icon: Icons.schedule_rounded,
-                    label: 'Hızlı Varış',
+                    label: 'Süre ve Hızlı Varış',
                     percent: durPct,
                     value: ctrl.weightDuration,
                     color: AppTheme.primaryBlue,
-                    onChanged: (v) => ctrl.updateWhatIfParameters(duration: v),
+                    onChanged: (v) => ctrl.updateWhatIfParameters(
+                      duration: v,
+                      optimizationGoal: 'custom',
+                    ),
                     onChangeEnd: (_) => ctrl.runWhatIfAnalysis(),
                   ),
                   _WeightSliderRow(
                     sliderKey: const Key('slider_distance'),
                     icon: Icons.local_gas_station_rounded,
-                    label: 'Kısa Mesafe',
+                    label: 'Kısa Mesafe ve Yakıt',
                     percent: distPct,
                     value: ctrl.weightDistance,
                     color: AppTheme.savingsGreen,
-                    onChanged: (v) => ctrl.updateWhatIfParameters(distance: v),
+                    onChanged: (v) => ctrl.updateWhatIfParameters(
+                      distance: v,
+                      optimizationGoal: 'custom',
+                    ),
                     onChangeEnd: (_) => ctrl.runWhatIfAnalysis(),
                   ),
                   _WeightSliderRow(
                     sliderKey: const Key('slider_occupancy'),
                     icon: Icons.traffic_rounded,
-                    label: 'Trafikten Kaçınma',
+                    label: 'Trafik Yoğunluğundan Kaçınma',
                     percent: occPct,
                     value: ctrl.weightOccupancy,
                     color: AppTheme.warningAmber,
-                    onChanged: (v) => ctrl.updateWhatIfParameters(occupancy: v),
+                    onChanged: (v) => ctrl.updateWhatIfParameters(
+                      occupancy: v,
+                      optimizationGoal: 'custom',
+                    ),
                     onChangeEnd: (_) => ctrl.runWhatIfAnalysis(),
                   ),
                 ],
               ),
             ),
           ),
+
+          // 5. SURE MESAFE VE YAKIT KARSIYLASTIRMA KARTLARI
           const SizedBox(height: 12),
-          if (res != null)
+          if (res != null) ...[
             Container(
               key: const Key('what_if_comparison_card'),
               child: Row(
                 children: [
                   Expanded(
                     child: _DeltaMetricCard(
-                      label: 'SÜRE FARKI',
-                      value:
+                      label: 'SÜRE',
+                      mainValue:
+                          '${res.scenario.durationMin.toStringAsFixed(1)} dk',
+                      deltaValue:
                           '${res.delta.durationDiffMin >= 0 ? "+" : ""}${res.delta.durationDiffMin.toStringAsFixed(1)} dk',
-                      accent: res.delta.durationDiffMin > 3
-                          ? AppTheme.warningAmber
-                          : AppTheme.savingsGreen,
+                      accent: res.delta.durationDiffMin <= 0
+                          ? AppTheme.savingsGreen
+                          : (res.delta.durationDiffMin > 3
+                              ? AppTheme.warningAmber
+                              : AppTheme.primaryBlue),
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: _DeltaMetricCard(
                       label: 'MESAFE',
-                      value:
+                      mainValue:
+                          '${res.scenario.distanceKm.toStringAsFixed(1)} km',
+                      deltaValue:
                           '${res.delta.distanceDiffKm >= 0 ? "+" : ""}${res.delta.distanceDiffKm.toStringAsFixed(1)} km',
-                      accent: AppTheme.textPrimary,
+                      accent: res.delta.distanceDiffKm <= 0
+                          ? AppTheme.savingsGreen
+                          : AppTheme.textPrimary,
                     ),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: _DeltaMetricCard(
                       label: 'YAKIT',
-                      value:
-                          '${res.delta.fuelDiffLiters >= 0 ? "+" : ""}${res.delta.fuelDiffLiters.toStringAsFixed(2)} L',
-                      accent: AppTheme.textPrimary,
+                      mainValue:
+                          '${res.scenario.estimatedFuelLiters.toStringAsFixed(2)} L',
+                      deltaValue:
+                          '~${(res.scenario.estimatedFuelLiters * _dieselPricePerLiterTl).round()} TL',
+                      accent: res.delta.fuelDiffLiters <= 0
+                          ? AppTheme.savingsGreen
+                          : AppTheme.textPrimary,
                     ),
                   ),
                 ],
               ),
             ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: AppTheme.primaryBlue.withValues(alpha: 0.07),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: AppTheme.primaryBlue.withValues(alpha: 0.2),
+                ),
+              ),
+              child: Text(
+                res.recommendation,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.textPrimary,
+                ),
+              ),
+            ),
+          ],
+
+          // 6. HARITADA ONIZLE / ROTAYA UYGULA / GOOGLE BASLA
           const SizedBox(height: 14),
           Row(
             children: [
@@ -327,18 +478,111 @@ class _WhatIfScreenState extends State<WhatIfScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            key: const Key('what_if_start_in_app_nav_button'),
+            onPressed: ctrl.isUpdatingRoute
+                ? null
+                : () async {
+                    await ctrl.applyWhatIfToRoute();
+                    await ctrl.startTrip();
+                  },
+            style: FilledButton.styleFrom(
+              minimumSize: const Size.fromHeight(44),
+              backgroundColor: const Color(0xFF1A73E8).withValues(alpha: 0.12),
+              foregroundColor: const Color(0xFF174EA6),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(13),
+              ),
+            ),
+            icon: const Icon(Icons.navigation_rounded, size: 18),
+            label: const Text('Uygula ve Uygulama İçi Sürüşü Başlat'),
+          ),
         ],
       ),
     );
   }
 }
 
-class _PresetChipBtn extends StatelessWidget {
-  const _PresetChipBtn({
+class _GoalTile extends StatelessWidget {
+  const _GoalTile({
+    required this.buttonKey,
+    required this.icon,
+    required this.label,
+    required this.sub,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final Key buttonKey;
+  final IconData icon;
+  final String label;
+  final String sub;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected ? accent : Colors.white,
+      borderRadius: BorderRadius.circular(13),
+      child: InkWell(
+        key: buttonKey,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(13),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(
+              color: selected ? accent : AppTheme.cardBorder,
+            ),
+          ),
+          child: Column(
+            children: [
+              Icon(
+                icon,
+                size: 18,
+                color: selected ? Colors.white : accent,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: selected ? Colors.white : AppTheme.textPrimary,
+                ),
+              ),
+              Text(
+                sub,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? Colors.white70 : AppTheme.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ConditionChip extends StatelessWidget {
+  const _ConditionChip({
     required this.buttonKey,
     required this.icon,
     required this.label,
     required this.selected,
+    required this.color,
     required this.onTap,
   });
 
@@ -346,23 +590,25 @@ class _PresetChipBtn extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool selected;
+  final Color color;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: selected ? AppTheme.primaryBlue : Colors.white,
-      borderRadius: BorderRadius.circular(12),
+      color: selected ? color.withValues(alpha: 0.13) : Colors.white,
+      borderRadius: BorderRadius.circular(11),
       child: InkWell(
         key: buttonKey,
         onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(11),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 6),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(11),
             border: Border.all(
-              color: selected ? AppTheme.primaryBlue : AppTheme.cardBorder,
+              color: selected ? color : AppTheme.cardBorder,
+              width: selected ? 1.5 : 1,
             ),
           ),
           child: Row(
@@ -370,19 +616,19 @@ class _PresetChipBtn extends StatelessWidget {
             children: [
               Icon(
                 icon,
-                size: 16,
-                color: selected ? Colors.white : AppTheme.textSecondary,
+                size: 15,
+                color: selected ? color : AppTheme.textSecondary,
               ),
-              const SizedBox(width: 5),
+              const SizedBox(width: 4),
               Flexible(
                 child: Text(
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 11,
                     fontWeight: FontWeight.w800,
-                    color: selected ? Colors.white : AppTheme.textPrimary,
+                    color: selected ? color : AppTheme.textPrimary,
                   ),
                 ),
               ),
@@ -467,19 +713,21 @@ class _WeightSliderRow extends StatelessWidget {
 class _DeltaMetricCard extends StatelessWidget {
   const _DeltaMetricCard({
     required this.label,
-    required this.value,
+    required this.mainValue,
+    required this.deltaValue,
     required this.accent,
   });
 
   final String label;
-  final String value;
+  final String mainValue;
+  final String deltaValue;
   final Color accent;
 
   @override
   Widget build(BuildContext context) {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 8),
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
         child: Column(
           children: [
             Text(
@@ -492,10 +740,19 @@ class _DeltaMetricCard extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              value,
-              style: TextStyle(
+              mainValue,
+              style: const TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w900,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              deltaValue,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
                 color: accent,
               ),
             ),

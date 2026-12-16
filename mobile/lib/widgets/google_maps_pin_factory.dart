@@ -13,6 +13,8 @@ class NativeMapsConfig {
   static const MethodChannel _channel =
       MethodChannel('tr.edu.gibtu.decisionflow/config');
   static bool? _cachedHasKey;
+  static String? _cachedKey;
+  static bool _keyChecked = false;
 
   static bool? get cachedHasKey => _cachedHasKey;
 
@@ -26,6 +28,21 @@ class NativeMapsConfig {
     }
     return _cachedHasKey!;
   }
+
+  static Future<String?> getGoogleMapsKey() async {
+    if (_keyChecked) return _cachedKey;
+    _keyChecked = true;
+    try {
+      final k = await _channel.invokeMethod<String>('getGoogleMapsKey');
+      if (k != null && k.startsWith('AIza') && k.length > 20) {
+        _cachedKey = k;
+        _cachedHasKey = true;
+      }
+    } catch (_) {
+      _cachedKey = null;
+    }
+    return _cachedKey;
+  }
 }
 
 /// Hem FlutterMap hem GoogleMap kamerasini ortak tetiklemek icin kamera istegi modeli.
@@ -35,12 +52,16 @@ class MapCameraRequest {
     required this.lng,
     required this.zoom,
     required this.seq,
+    this.tilt = 0.0,
+    this.bearing = 0.0,
   });
 
   final double lat;
   final double lng;
   final double zoom;
   final int seq;
+  final double tilt;
+  final double bearing;
 }
 
 /// Resmi Google Maps SDK icin yuksek cozunurluklu ozel isaretci ureticisi.
@@ -53,19 +74,16 @@ class GoogleMapsPinFactory {
     required String plate,
     required bool isEmergency,
   }) async {
-    final key = 'bus_${plate}_$isEmergency';
+    final key = 'bus_v3_${plate}_$isEmergency';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final bg = isEmergency ? const Color(0xFFD93025) : const Color(0xFF1A73E8);
-    final darkBorder =
-        isEmergency ? const Color(0xFF8C1D18) : const Color(0xFF174EA6);
     final bytes = await _drawToPng(
-      width: 152,
-      height: 118,
+      width: 156,
+      height: 122,
       paintFn: (canvas, _) {
-        // Ust plaka kapsulu
         final pillRect = RRect.fromRectAndRadius(
-          const Rect.fromLTWH(12, 4, 128, 32),
+          const Rect.fromLTWH(12, 4, 132, 32),
           const Radius.circular(11),
         );
         canvas.drawRRect(
@@ -83,71 +101,34 @@ class GoogleMapsPinFactory {
         _drawCenteredText(
           canvas,
           text: plate,
-          rect: const Rect.fromLTWH(16, 4, 120, 32),
+          rect: const Rect.fromLTWH(16, 4, 124, 32),
           color: Colors.white,
           fontSize: 16.5,
           weight: FontWeight.w900,
         );
 
-        // Daire govde
-        const center = Offset(76, 76);
+        const center = Offset(78, 78);
         canvas.drawCircle(
           center.translate(0, 3),
-          33,
+          34,
           Paint()..color = Colors.black.withValues(alpha: 0.26),
         );
-        canvas.drawCircle(center, 32, Paint()..color = Colors.white);
-        canvas.drawCircle(center, 28, Paint()..color = darkBorder);
-        canvas.drawCircle(center, 26, Paint()..color = bg);
+        canvas.drawCircle(center, 33, Paint()..color = Colors.white);
+        canvas.drawCircle(center, 28, Paint()..color = bg);
 
-        // Vektorel servis otobusu ikonu
-        final busBody = RRect.fromRectAndRadius(
-          Rect.fromCenter(center: center.translate(0, -1), width: 26, height: 24),
-          const Radius.circular(5),
-        );
-        canvas.drawRRect(busBody, Paint()..color = Colors.white);
-        // On cam
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromCenter(
-              center: center.translate(0, -5),
-              width: 20,
-              height: 9,
-            ),
-            const Radius.circular(2.5),
-          ),
-          Paint()..color = bg,
-        );
-        // Farlar
-        canvas.drawCircle(
-          center.translate(-7, 5),
-          2.3,
-          Paint()..color = bg,
-        );
-        canvas.drawCircle(
-          center.translate(7, 5),
-          2.3,
-          Paint()..color = bg,
-        );
-        // Tekerlekler
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(center.dx - 10, center.dy + 10, 5, 4),
-            const Radius.circular(1.5),
-          ),
-          Paint()..color = Colors.white,
-        );
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            Rect.fromLTWH(center.dx + 5, center.dy + 10, 5, 4),
-            const Radius.circular(1.5),
-          ),
-          Paint()..color = Colors.white,
+        _drawMaterialIcon(
+          canvas,
+          icon: isEmergency
+              ? Icons.emergency_share_rounded
+              : Icons.directions_bus_filled_rounded,
+          center: center,
+          size: 32,
+          color: Colors.white,
         );
       },
     );
 
-    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 68, height: 53);
+    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 70, height: 55);
     _cache[key] = desc;
     return desc;
   }
@@ -160,7 +141,7 @@ class GoogleMapsPinFactory {
     required bool hasHealthAlert,
   }) async {
     final key =
-        'st_${order}_${isSkipped}_${isBoarded}_${isNext}_$hasHealthAlert';
+        'st_v3_${order}_${isSkipped}_${isBoarded}_${isNext}_$hasHealthAlert';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final Color fill;
@@ -191,71 +172,65 @@ class GoogleMapsPinFactory {
     }
 
     final bytes = await _drawToPng(
-      width: 80,
-      height: 80,
+      width: 84,
+      height: 84,
       paintFn: (canvas, _) {
-        const center = Offset(40, 40);
+        const center = Offset(42, 42);
         canvas.drawCircle(
           center.translate(0, 2.5),
-          31,
+          33,
           Paint()..color = Colors.black.withValues(alpha: 0.24),
         );
-        canvas.drawCircle(center, 30, Paint()..color = ring);
-        canvas.drawCircle(center, 25, Paint()..color = fill);
+        canvas.drawCircle(center, 32, Paint()..color = ring);
+        canvas.drawCircle(center, 26.5, Paint()..color = fill);
 
         if (isBoarded && !isSkipped) {
-          final checkPath = Path()
-            ..moveTo(29, 40)
-            ..lineTo(37, 48)
-            ..lineTo(52, 32);
-          canvas.drawPath(
-            checkPath,
-            Paint()
-              ..color = Colors.white
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 5
-              ..strokeCap = StrokeCap.round
-              ..strokeJoin = StrokeJoin.round,
+          _drawMaterialIcon(
+            canvas,
+            icon: Icons.check_rounded,
+            center: center,
+            size: 30,
+            color: Colors.white,
           );
         } else {
           _drawCenteredText(
             canvas,
             text: label,
-            rect: Rect.fromCircle(center: center, radius: 22),
+            rect: Rect.fromCircle(center: center, radius: 24),
             color: fg,
-            fontSize: label.length > 1 ? 18 : 22,
+            fontSize: label.length > 1 ? 20 : 24,
             weight: FontWeight.w900,
           );
         }
 
         if (hasHealthAlert && !isSkipped) {
-          const alertCenter = Offset(61, 17);
-          canvas.drawCircle(alertCenter, 10.5, Paint()..color = Colors.white);
+          const alertCenter = Offset(64, 18);
+          canvas.drawCircle(alertCenter, 11, Paint()..color = Colors.white);
           canvas.drawCircle(
             alertCenter,
-            8,
+            8.5,
             Paint()..color = const Color(0xFFD93025),
           );
         }
       },
     );
 
-    final px = isNext ? 38.0 : (isSkipped ? 28.0 : 33.0);
+    final px = isNext ? 38.0 : (isSkipped ? 28.0 : 34.0);
     final desc = gmaps.BitmapDescriptor.bytes(bytes, width: px, height: px);
     _cache[key] = desc;
     return desc;
   }
 
   static Future<gmaps.BitmapDescriptor> schoolPin() async {
-    const key = 'school_pin_v2';
+    const key = 'school_pin_v3';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final bytes = await _drawToPng(
-      width: 108,
-      height: 102,
+      width: 112,
+      height: 106,
       paintFn: (canvas, _) {
         final badge = RRect.fromRectAndRadius(
-          const Rect.fromLTWH(16, 4, 76, 26),
+          const Rect.fromLTWH(16, 4, 80, 27),
           const Radius.circular(9),
         );
         canvas.drawRRect(badge, Paint()..color = const Color(0xFF1E8E3E));
@@ -269,43 +244,32 @@ class GoogleMapsPinFactory {
         _drawCenteredText(
           canvas,
           text: 'OKUL',
-          rect: const Rect.fromLTWH(16, 4, 76, 26),
+          rect: const Rect.fromLTWH(16, 4, 80, 27),
           color: Colors.white,
-          fontSize: 14.5,
+          fontSize: 15,
           weight: FontWeight.w900,
         );
 
-        const center = Offset(54, 66);
+        const center = Offset(56, 68);
         canvas.drawCircle(
           center.translate(0, 2.5),
-          30,
+          31,
           Paint()..color = Colors.black.withValues(alpha: 0.24),
         );
-        canvas.drawCircle(center, 29, Paint()..color = Colors.white);
-        canvas.drawCircle(center, 25, Paint()..color = const Color(0xFF1E8E3E));
+        canvas.drawCircle(center, 30, Paint()..color = Colors.white);
+        canvas.drawCircle(center, 26, Paint()..color = const Color(0xFF1E8E3E));
 
-        // Vektorel okul catisi ve binasi
-        final roof = Path()
-          ..moveTo(54, 49)
-          ..lineTo(39, 60)
-          ..lineTo(69, 60)
-          ..close();
-        canvas.drawPath(roof, Paint()..color = Colors.white);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            const Rect.fromLTWH(43, 60, 22, 16),
-            const Radius.circular(2),
-          ),
-          Paint()..color = Colors.white,
-        );
-        canvas.drawRect(
-          const Rect.fromLTWH(51, 66, 6, 10),
-          Paint()..color = const Color(0xFF1E8E3E),
+        _drawMaterialIcon(
+          canvas,
+          icon: Icons.school_rounded,
+          center: center,
+          size: 28,
+          color: Colors.white,
         );
       },
     );
 
-    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 48, height: 46);
+    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 50, height: 47);
     _cache[key] = desc;
     return desc;
   }
@@ -313,7 +277,7 @@ class GoogleMapsPinFactory {
   static Future<gmaps.BitmapDescriptor> hospitalPin({
     required bool isTarget,
   }) async {
-    final key = 'hosp_$isTarget';
+    final key = 'hosp_v3_$isTarget';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final bg = isTarget ? const Color(0xFFD93025) : Colors.white;
@@ -359,36 +323,63 @@ class GoogleMapsPinFactory {
   static Future<gmaps.BitmapDescriptor> obstaclePin({
     required bool isHeavyTraffic,
   }) async {
-    final key = 'obs_$isHeavyTraffic';
+    final key = 'obs_v3_$isHeavyTraffic';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final bg =
         isHeavyTraffic ? const Color(0xFFE65100) : const Color(0xFFD93025);
     final bytes = await _drawToPng(
-      width: 76,
-      height: 76,
+      width: 78,
+      height: 78,
       paintFn: (canvas, _) {
-        const center = Offset(38, 38);
+        const center = Offset(39, 39);
         canvas.drawCircle(
           center.translate(0, 2),
-          30,
+          31,
           Paint()..color = Colors.black.withValues(alpha: 0.24),
         );
-        canvas.drawCircle(center, 29, Paint()..color = Colors.white);
-        canvas.drawCircle(center, 24, Paint()..color = bg);
-        canvas.drawRRect(
-          RRect.fromRectAndRadius(
-            const Rect.fromLTWH(23, 34, 30, 8),
-            const Radius.circular(4),
-          ),
-          Paint()..color = Colors.white,
+        canvas.drawCircle(center, 30, Paint()..color = Colors.white);
+        canvas.drawCircle(center, 25, Paint()..color = bg);
+        _drawMaterialIcon(
+          canvas,
+          icon: isHeavyTraffic
+              ? Icons.traffic_rounded
+              : Icons.do_not_disturb_on_rounded,
+          center: center,
+          size: 28,
+          color: Colors.white,
         );
       },
     );
 
-    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 34, height: 34);
+    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: 35, height: 35);
     _cache[key] = desc;
     return desc;
+  }
+
+  static void _drawMaterialIcon(
+    Canvas canvas, {
+    required IconData icon,
+    required Offset center,
+    required double size,
+    required Color color,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: String.fromCharCode(icon.codePoint),
+        style: TextStyle(
+          fontSize: size,
+          fontFamily: icon.fontFamily,
+          package: icon.fontPackage,
+          color: color,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    painter.paint(
+      canvas,
+      Offset(center.dx - painter.width / 2, center.dy - painter.height / 2),
+    );
   }
 
   static void _drawCenteredText(

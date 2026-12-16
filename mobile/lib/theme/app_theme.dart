@@ -44,7 +44,8 @@ class AppTheme {
           color: textPrimary,
           fontSize: 19,
           fontWeight: FontWeight.w700,
-          letterSpacing: -0.2,
+          letterSpacing: -0.1,
+          fontFeatures: [FontFeature.disable('liga')],
         ),
       ),
       cardTheme: CardThemeData(

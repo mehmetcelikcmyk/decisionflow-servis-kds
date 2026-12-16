@@ -45,6 +45,7 @@ class KdsController extends ChangeNotifier {
   );
 
   // Canli Telefon GPS ve Veli Canli Takip Durumu
+  static const double boardingProximityThresholdMeters = 220.0;
   StreamSubscription<Position>? _gpsSubscription;
   Timer? _parentLivePollTimer;
   bool isLiveGpsEnabled = false;
@@ -52,6 +53,82 @@ class KdsController extends ChangeNotifier {
   double? deviceGpsAccuracyMeters;
   String? lastGpsUpdatedAt;
   GeoPointModel? _lastRoutedGpsPoint;
+
+  // Canli Trafik ve Cok Kriterli Optimizasyon Hedefi ('time', 'distance', 'fuel', 'custom')
+  String activeOptimizationGoal = 'time';
+  String whatIfOptimizationGoal = 'distance';
+  String whatIfRoadCondition = 'normal';
+  double liveTrafficDelayMin = 0.0;
+  String liveTrafficSource = 'traffic_estimate';
+
+  // Sefer oncesi harita ustu 3 alternatifli KDS Rota Karar Destek katmani
+  List<RouteCandidateModel> routeCandidates = const [];
+  String selectedRouteCandidateId = 'fastest';
+  bool _userManuallyPickedCandidate = false;
+
+  RouteCandidateModel? get selectedRouteCandidate {
+    if (routeCandidates.isEmpty) return null;
+    final idx =
+        routeCandidates.indexWhere((c) => c.id == selectedRouteCandidateId);
+    return idx != -1 ? routeCandidates[idx] : routeCandidates.first;
+  }
+
+  RouteCandidateModel? get recommendedRouteCandidate {
+    if (routeCandidates.isEmpty) return null;
+    final idx = routeCandidates.indexWhere((c) => c.isRecommended);
+    return idx != -1 ? routeCandidates[idx] : routeCandidates.first;
+  }
+
+  bool get shouldShowRouteCandidatesOnMap =>
+      !isTripStarted &&
+      !isTripCancelled &&
+      activeEmergencyHospital == null &&
+      mapScenarioOverlay == null &&
+      routeCandidates.isNotEmpty;
+
+  void selectRouteCandidate(String candidateId) {
+    final idx = routeCandidates.indexWhere((c) => c.id == candidateId);
+    if (idx == -1) return;
+    final chosen = routeCandidates[idx];
+    _userManuallyPickedCandidate = true;
+    selectedRouteCandidateId = chosen.id;
+    activeRoute = chosen.routeResult;
+    activeOptimizationGoal = chosen.id == 'shortest'
+        ? 'distance'
+        : (chosen.id == 'eco' ? 'fuel' : 'time');
+    notifyListeners();
+  }
+
+  // Uygulama ici 3B surus navigasyon durumu (dis uygulamaya cikmadan calisir)
+  bool isInAppNavigationActive = false;
+  bool is3dCockpitEnabled = true;
+  double currentHeadingDegrees = 0.0;
+  double currentSpeedKmh = 0.0;
+  List<NavigationStepModel> navigationSteps = const [];
+
+  String get activeOptimizationGoalLabel =>
+      optimizationGoalLabel(activeOptimizationGoal);
+
+  static String optimizationGoalLabel(String goal) {
+    switch (goal) {
+      case 'distance':
+        return 'En Kısa Mesafe';
+      case 'fuel':
+        return 'Yakıt Tasarrufu';
+      case 'custom':
+        return 'Özel Ağırlık';
+      case 'time':
+      default:
+        return 'En Hızlı Süre';
+    }
+  }
+
+  String get liveTrafficBadgeText {
+    if (liveTrafficDelayMin >= 1.5) {
+      return 'Canlı Trafik +${liveTrafficDelayMin.toStringAsFixed(0)} dk';
+    }
+    return 'Trafik Akıcı';
+  }
 
   String get serviceInviteCode => driverProfile.inviteCode;
   int get activeServiceId => driverProfile.serviceId;
@@ -104,7 +181,7 @@ class KdsController extends ChangeNotifier {
   double weightDuration = 0.45;
   double weightDistance = 0.30;
   double weightOccupancy = 0.25;
-  bool whatIfMainRoadBlocked = true;
+  bool whatIfMainRoadBlocked = false;
 
   /// Senaryoda yolu kapatılacak durak. Boşsa ana cadde varsayılan noktası kullanılır.
   int? whatIfBlockedStopId;
@@ -140,20 +217,48 @@ class KdsController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Analiz edilen senaryoyu gerçek servis rotasına uygular ve haritayı açar.
+  /// Analiz edilen optimizasyon hedefini (Mesafe / Yakit / Sure / Ozel) ve varsa
+  /// yol kosulunu gercek servis rotasina uygular, durak sirasini gunceller ve haritayi acar.
   Future<void> applyWhatIfToRoute() async {
-    final point = whatIfScenarioPoint;
+    activeOptimizationGoal = whatIfOptimizationGoal;
     mapScenarioOverlay = null;
     mapScenarioTitle = null;
     scenarioAlternativePolyline = null;
     currentTabIndex = 0;
     notifyListeners();
-    await addBlockedPoint(
-      lat: point.lat,
-      lng: point.lng,
-      reason: point.reason,
-      type: point.type,
-    );
+
+    if (whatIfRoadCondition == 'road_closed' || whatIfMainRoadBlocked) {
+      final point = whatIfScenarioPoint;
+      await addBlockedPoint(
+        lat: point.lat,
+        lng: point.lng,
+        reason: point.reason,
+        type: 'road_closed',
+      );
+    } else if (whatIfRoadCondition == 'heavy_traffic') {
+      const point = BlockedPointModel(
+        lat: 37.0715,
+        lng: 37.3510,
+        reason: 'Yoğun sabah trafiği',
+        type: 'heavy_traffic',
+      );
+      await addBlockedPoint(
+        lat: point.lat,
+        lng: point.lng,
+        reason: point.reason,
+        type: point.type,
+      );
+    } else {
+      await applyAttendanceAndOptimizeRoute(recordSummaryNotification: false);
+      await _recordNotification(
+        target: 'okul_yonetimi',
+        category: 'rota_degisimi',
+        message:
+            'Rota optimizasyon hedefi $activeOptimizationGoalLabel olarak uygulandı '
+            '(${activeRoute?.totalDistanceKm.toStringAsFixed(1) ?? "0"} km • '
+            '${activeRoute?.totalDurationMin.toStringAsFixed(1) ?? "0"} dk).',
+      );
+    }
   }
   String activeScenarioTitle = 'Ana Cadde Kapalı';
   WhatIfResponse? whatIfResponse;
@@ -277,10 +382,247 @@ class KdsController extends ChangeNotifier {
     return result;
   }
 
-  /// Sıradaki alınacak (geliyor ve henüz binmemiş) öğrenci durağı.
+  /// İki nokta arasındaki pusula yön açısını (0..360 derece) hesaplar.
+  static double computeBearingDegrees(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    final phi1 = lat1 * (math.pi / 180.0);
+    final phi2 = lat2 * (math.pi / 180.0);
+    final dLambda = (lng2 - lng1) * (math.pi / 180.0);
+    final y = math.sin(dLambda) * math.cos(phi2);
+    final x = math.cos(phi1) * math.sin(phi2) -
+        math.sin(phi1) * math.cos(phi2) * math.cos(dLambda);
+    final brng = math.atan2(y, x) * (180.0 / math.pi);
+    return (brng + 360.0) % 360.0;
+  }
+
+  /// Aktif rota çizgisi üzerinde servisin baktığı ileri yön açısını bulur.
+  double computeForwardRouteBearing() {
+    final poly = activeEmergencyHospital?.polyline ?? activeRoute?.polyline;
+    if (poly == null || poly.length < 2) return currentHeadingDegrees;
+    var bestIdx = 0;
+    var bestDist = double.infinity;
+    for (var i = 0; i < poly.length; i++) {
+      final d = computeDistanceMeters(
+        busLocation.lat,
+        busLocation.lng,
+        poly[i][0],
+        poly[i][1],
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    for (var j = bestIdx + 1; j < poly.length; j++) {
+      final dAhead = computeDistanceMeters(
+        busLocation.lat,
+        busLocation.lng,
+        poly[j][0],
+        poly[j][1],
+      );
+      if (dAhead >= 25.0) {
+        return computeBearingDegrees(
+          busLocation.lat,
+          busLocation.lng,
+          poly[j][0],
+          poly[j][1],
+        );
+      }
+    }
+    final last = poly.last;
+    return computeBearingDegrees(
+      busLocation.lat,
+      busLocation.lng,
+      last[0],
+      last[1],
+    );
+  }
+
+  /// Aracın önündeki sıradaki dönüş adımını bulur.
+  NavigationStepModel? get currentNavigationStep {
+    if (navigationSteps.isEmpty) return null;
+    for (final step in navigationSteps) {
+      final dist = computeDistanceMeters(
+        busLocation.lat,
+        busLocation.lng,
+        step.lat,
+        step.lng,
+      );
+      if (dist >= 18.0 || step.maneuverKey == 'arrive') {
+        return step;
+      }
+    }
+    return navigationSteps.last;
+  }
+
+  String get currentTurnDistanceLabel {
+    final step = currentNavigationStep;
+    if (step == null) return '';
+    final d = computeDistanceMeters(
+      busLocation.lat,
+      busLocation.lng,
+      step.lat,
+      step.lng,
+    );
+    if (d < 1000) return '${(d / 10).round() * 10} m';
+    return '${(d / 1000.0).toStringAsFixed(1)} km';
+  }
+
+  void toggle3dCockpitMode() {
+    is3dCockpitEnabled = !is3dCockpitEnabled;
+    if (is3dCockpitEnabled) {
+      currentHeadingDegrees = computeForwardRouteBearing();
+    }
+    notifyListeners();
+  }
+
+  Future<void> refreshInAppNavigationSteps() async {
+    final emergency = activeEmergencyHospital;
+    if (emergency != null) {
+      final idx = hospitals.indexWhere((h) => h.id == emergency.hospitalId);
+      if (idx != -1) {
+        final h = hospitals[idx];
+        navigationSteps = await _api.fetchInAppNavigationSteps(
+          origin: busLocation,
+          destinations: [GeoPointModel(lat: h.lat, lng: h.lng)],
+          targetLabel: h.name,
+        );
+        currentHeadingDegrees = computeForwardRouteBearing();
+        notifyListeners();
+        return;
+      }
+    }
+
+    final targets = <GeoPointModel>[];
+    String label = school.name;
+    final next = nextPendingStudent;
+    if (next != null) {
+      targets.add(GeoPointModel(lat: next.lat, lng: next.lng));
+      label = next.stopName;
+      for (final st in pendingStudentsInOrder) {
+        if (st.id != next.id && targets.length < 5) {
+          targets.add(GeoPointModel(lat: st.lat, lng: st.lng));
+        }
+      }
+    }
+    targets.add(GeoPointModel(lat: school.lat, lng: school.lng));
+
+    navigationSteps = await _api.fetchInAppNavigationSteps(
+      origin: busLocation,
+      destinations: targets,
+      targetLabel: label,
+    );
+    currentHeadingDegrees = computeForwardRouteBearing();
+    notifyListeners();
+  }
+
+  /// İki koordinat arasındaki gerçek kuş uçuşu mesafeyi metre cinsinden hesaplar.
+  static double computeDistanceMeters(
+    double lat1,
+    double lng1,
+    double lat2,
+    double lng2,
+  ) {
+    const earthRadiusMeters = 6371000.0;
+    final dLat = (lat2 - lat1) * (math.pi / 180.0);
+    final dLng = (lng2 - lng1) * (math.pi / 180.0);
+    final a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+        math.cos(lat1 * (math.pi / 180.0)) *
+            math.cos(lat2 * (math.pi / 180.0)) *
+            math.sin(dLng / 2) *
+            math.sin(dLng / 2);
+    final c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+    return earthRadiusMeters * c;
+  }
+
+  double? distanceMetersToStudent(int studentId) {
+    final idx = students.indexWhere((s) => s.id == studentId);
+    if (idx == -1) return null;
+    final st = students[idx];
+    return computeDistanceMeters(
+      busLocation.lat,
+      busLocation.lng,
+      st.lat,
+      st.lng,
+    );
+  }
+
+  /// Sıradaki alınacak öğrenci durağı.
+  /// Canlı GPS aktifken telefonun fiziksel olarak en yakın olduğu bekleyen öğrenciyi
+  /// otomatik öne getirir; simülasyon modunda rota sırasındaki ilk bekleyen öğrenciyi döndürür.
   StudentModel? get nextPendingStudent {
     final pending = pendingStudentsInOrder;
-    return pending.isEmpty ? null : pending.first;
+    if (pending.isEmpty) return null;
+    if (isLiveGpsEnabled && deviceGpsLocation != null) {
+      var nearest = pending.first;
+      var bestMeters = computeDistanceMeters(
+        busLocation.lat,
+        busLocation.lng,
+        nearest.lat,
+        nearest.lng,
+      );
+      for (var i = 1; i < pending.length; i++) {
+        final cand = pending[i];
+        final d = computeDistanceMeters(
+          busLocation.lat,
+          busLocation.lng,
+          cand.lat,
+          cand.lng,
+        );
+        if (d < bestMeters) {
+          bestMeters = d;
+          nearest = cand;
+        }
+      }
+      return nearest;
+    }
+    return pending.first;
+  }
+
+  /// Sıradaki öğrenci durağına olan anlık gerçek mesafe (metre).
+  double? get distanceToNextStudentMeters {
+    final next = nextPendingStudent;
+    if (next == null) return null;
+    return computeDistanceMeters(
+      busLocation.lat,
+      busLocation.lng,
+      next.lat,
+      next.lng,
+    );
+  }
+
+  /// Canlı GPS açıkken servis durağa 220 metre veya daha yakınsa tek tuş Alındı aktif olur.
+  /// Simülasyon/test modunda (canlı GPS kapalıyken) doğrudan aktif kalır.
+  bool get isBoardingUnlockedByProximity {
+    if (!isLiveGpsEnabled || deviceGpsLocation == null) return true;
+    final dist = distanceToNextStudentMeters;
+    if (dist == null) return false;
+    return dist <= boardingProximityThresholdMeters;
+  }
+
+  String? get nextStudentDistanceLabel {
+    final dist = distanceToNextStudentMeters;
+    if (dist == null) return null;
+    if (dist < 1000) return '${dist.round()} m';
+    return '${(dist / 1000.0).toStringAsFixed(1)} km';
+  }
+
+  /// Birim testlerinde canlı GPS yakınlık ve otomatik en yakın öğrenci seçimini doğrular.
+  void simulateLiveGpsPositionForTest({
+    required double lat,
+    required double lng,
+    double accuracy = 10.0,
+  }) {
+    final pt = GeoPointModel(lat: lat, lng: lng);
+    isLiveGpsEnabled = true;
+    deviceGpsLocation = pt;
+    deviceGpsAccuracyMeters = accuracy;
+    busLocation = pt;
+    notifyListeners();
   }
 
   /// Sıradaki durağın rota üzerindeki 1 tabanlı sırası.
@@ -477,6 +819,9 @@ class KdsController extends ChangeNotifier {
           ),
       };
       _refreshWhatIfTopsisPreview();
+      await _refreshRouteCandidates(
+        preserveCurrentActiveRoute: !useLiveBackend,
+      );
     } catch (e) {
       errorMessage = 'Veriler yüklenirken sorun oluştu: $e';
     } finally {
@@ -1189,6 +1534,12 @@ class KdsController extends ChangeNotifier {
     final point = GeoPointModel(lat: pos.latitude, lng: pos.longitude);
     deviceGpsLocation = point;
     deviceGpsAccuracyMeters = pos.accuracy;
+    currentSpeedKmh = pos.speed > 0.4 ? pos.speed * 3.6 : 0.0;
+    if (pos.speed > 1.2 && pos.heading >= 0 && pos.heading <= 360) {
+      currentHeadingDegrees = pos.heading;
+    } else {
+      currentHeadingDegrees = computeForwardRouteBearing();
+    }
     final now = DateTime.now();
     lastGpsUpdatedAt =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}:${now.second.toString().padLeft(2, '0')}';
@@ -1486,8 +1837,18 @@ class KdsController extends ChangeNotifier {
     }
 
     isTripStarted = true;
+    isInAppNavigationActive = true;
     tripStartedAt = DateTime.now();
+    currentHeadingDegrees = computeForwardRouteBearing();
     notifyListeners();
+
+    unawaited(refreshInAppNavigationSteps());
+
+    // Gercek cihazda sefer basladiginda telefonun canli GPS takibini otomatik devreye al
+    if (useLiveBackend && !isLiveGpsEnabled) {
+      unawaited(updateBusLocationFromGps(startStream: true));
+    }
+
     await _api.pushBusGpsLocation(
       serviceId: activeServiceId,
       lat: busLocation.lat,
@@ -1532,6 +1893,9 @@ class KdsController extends ChangeNotifier {
   Future<void> stopTrip() async {
     if (!isTripStarted) return;
     isTripStarted = false;
+    isInAppNavigationActive = false;
+    navigationSteps = const [];
+    currentSpeedKmh = 0.0;
     tripStartedAt = null;
     completedTrailPolyline = const [];
     busLocation = _initialBusLocation;
@@ -1551,7 +1915,12 @@ class KdsController extends ChangeNotifier {
   }
 
   /// Servis aracının konumunu rota sırasındaki son binen öğrenciye göre günceller.
+  /// Canlı telefon GPS'i aktifken gerçek telefon konumunu ezmez.
   void _syncBusLocationToBoardedProgress() {
+    if (isLiveGpsEnabled && deviceGpsLocation != null) {
+      busLocation = deviceGpsLocation!;
+      return;
+    }
     final orderedIds = activeRoute?.orderedStopIds ??
         students.map((s) => s.id).toList();
     StudentModel? lastBoarded;
@@ -1655,6 +2024,7 @@ class KdsController extends ChangeNotifier {
       tripStartedAt = null;
       activeRoute = null;
       previousRoute = null;
+      routeCandidates = const [];
       completedTrailPolyline = const [];
       busLocation = _initialBusLocation;
       hasPendingAttendanceChanges = false;
@@ -1672,8 +2042,8 @@ class KdsController extends ChangeNotifier {
     }
 
     isTripCancelled = false;
-    if (!isTripStarted) {
-      // Sefer henüz başlamadıysa otobüs başlangıç noktasında sabit kalır
+    if (!isTripStarted && !(isLiveGpsEnabled && deviceGpsLocation != null)) {
+      // Sefer henüz başlamadıysa ve canlı GPS yoksa otobüs başlangıç noktasında sabit kalır
       busLocation = _initialBusLocation;
       completedTrailPolyline = const [];
     }
@@ -1689,12 +2059,21 @@ class KdsController extends ChangeNotifier {
         allStudents: students,
         attendingStudentIds: attendingIds,
         blockedPoints: blockedPoints,
+        optimizationGoal: activeOptimizationGoal,
+        durationWeight: weightDuration,
+        distanceWeight: weightDistance,
+        trafficAvoidWeight: weightOccupancy,
       );
       if (oldRoute != null) {
         previousRoute = oldRoute;
       }
       activeRoute = result;
       hasPendingAttendanceChanges = false;
+      await _refreshRouteCandidates(
+        preserveCurrentActiveRoute: _userManuallyPickedCandidate ||
+            activeOptimizationGoal == 'custom',
+      );
+      unawaited(_refreshLiveTrafficStats());
 
       if (recordSummaryNotification) {
         final dayTag = formatShortTurkishDate(selectedDate);
@@ -1777,8 +2156,14 @@ class KdsController extends ChangeNotifier {
         allStudents: students,
         attendingStudentIds: attendingIds,
         blockedPoints: blockedPoints,
+        optimizationGoal: activeOptimizationGoal,
+        durationWeight: weightDuration,
+        distanceWeight: weightDistance,
+        trafficAvoidWeight: weightOccupancy,
       );
       activeRoute = result;
+      await _refreshRouteCandidates(preserveCurrentActiveRoute: false);
+      unawaited(_refreshLiveTrafficStats());
 
       final label = type == 'heavy_traffic' ? 'Yoğun trafik' : 'Yol kapalı';
       await _recordNotification(
@@ -1831,8 +2216,14 @@ class KdsController extends ChangeNotifier {
         allStudents: students,
         attendingStudentIds: attendingIds,
         blockedPoints: blockedPoints,
+        optimizationGoal: activeOptimizationGoal,
+        durationWeight: weightDuration,
+        distanceWeight: weightDistance,
+        trafficAvoidWeight: weightOccupancy,
       );
       activeRoute = result;
+      await _refreshRouteCandidates(preserveCurrentActiveRoute: false);
+      unawaited(_refreshLiveTrafficStats());
       if (blockedPoints.isEmpty) {
         previousRoute = null;
       }
@@ -1945,8 +2336,14 @@ class KdsController extends ChangeNotifier {
 
   Future<void> startEmergencyNavigation(HospitalRankingItem hospital) async {
     activeEmergencyHospital = hospital;
+    isInAppNavigationActive = true;
     mapScenarioOverlay = null;
     mapScenarioTitle = null;
+    currentHeadingDegrees = computeForwardRouteBearing();
+    unawaited(refreshInAppNavigationSteps());
+    if (useLiveBackend && !isLiveGpsEnabled) {
+      unawaited(updateBusLocationFromGps(startStream: true));
+    }
     final caseName = selectedEmergencyType?.title ?? 'Acil Vaka';
 
     await _recordNotification(
@@ -1966,6 +2363,12 @@ class KdsController extends ChangeNotifier {
     if (activeEmergencyHospital == null) return;
     final prevName = activeEmergencyHospital!.name;
     activeEmergencyHospital = null;
+    if (!isTripStarted) {
+      isInAppNavigationActive = false;
+      navigationSteps = const [];
+    } else {
+      unawaited(refreshInAppNavigationSteps());
+    }
 
     await _recordNotification(
       target: 'hepsi',
@@ -1976,17 +2379,106 @@ class KdsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _refreshRouteCandidates({
+    bool preserveCurrentActiveRoute = false,
+  }) async {
+    final attendingIds = students
+        .where((s) => getStudentDayStatus(s.id, selectedDate).attending)
+        .map((s) => s.id)
+        .toList();
+    if (attendingIds.isEmpty) {
+      routeCandidates = const [];
+      return;
+    }
+    final candidates = await _api.evaluateRouteCandidates(
+      busLocation: busLocation,
+      school: school,
+      allStudents: students,
+      attendingStudentIds: attendingIds,
+      blockedPoints: blockedPoints,
+      durationWeight: weightDuration,
+      distanceWeight: weightDistance,
+      trafficAvoidWeight: weightOccupancy,
+    );
+    if (candidates.isEmpty) return;
+    routeCandidates = candidates;
+
+    if (!preserveCurrentActiveRoute) {
+      final rec = candidates.firstWhere(
+        (c) => c.isRecommended,
+        orElse: () => candidates.first,
+      );
+      selectedRouteCandidateId = rec.id;
+      activeRoute = rec.routeResult;
+    } else {
+      final matchIdx =
+          candidates.indexWhere((c) => c.id == selectedRouteCandidateId);
+      if (matchIdx == -1) {
+        final rec = candidates.firstWhere(
+          (c) => c.isRecommended,
+          orElse: () => candidates.first,
+        );
+        selectedRouteCandidateId = rec.id;
+      }
+    }
+  }
+
+  Future<void> _refreshLiveTrafficStats() async {
+    final route = activeRoute;
+    if (route == null || !useLiveBackend) return;
+    final orderedStops = <StudentModel>[];
+    for (final id in route.orderedStopIds) {
+      if (getStudentDayStatus(id, selectedDate).boarded) continue;
+      final idx = students.indexWhere((s) => s.id == id);
+      if (idx != -1) orderedStops.add(students[idx]);
+    }
+    final stats = await _api.fetchLiveTrafficStats(
+      origin: busLocation,
+      orderedStops: orderedStops,
+      destination: GeoPointModel(lat: school.lat, lng: school.lng),
+      baselineDurationMin: route.totalDurationMin,
+      blockedPoints: blockedPoints,
+    );
+    liveTrafficDelayMin = stats.trafficDelayMin;
+    liveTrafficSource = stats.source;
+    if (stats.source == 'google_traffic' && stats.liveDurationMin > 0) {
+      activeRoute = OptimizeRouteResult(
+        orderedStopIds: route.orderedStopIds,
+        skippedStudentIds: route.skippedStudentIds,
+        totalDistanceKm: route.totalDistanceKm,
+        totalDurationMin: stats.liveDurationMin,
+        savedDurationMin: route.savedDurationMin,
+        savedFuelLiters: route.savedFuelLiters,
+        provider: 'google_traffic',
+        polyline: route.polyline,
+        summaryText: route.summaryText,
+        stopEtaMinutes: route.stopEtaMinutes,
+        stopDistanceKm: route.stopDistanceKm,
+      );
+    }
+    notifyListeners();
+  }
+
   void updateWhatIfParameters({
     double? duration,
     double? distance,
     double? occupancy,
     bool? mainRoadBlocked,
     String? scenarioTitle,
+    String? optimizationGoal,
+    String? roadCondition,
   }) {
     if (duration != null) weightDuration = duration;
     if (distance != null) weightDistance = distance;
     if (occupancy != null) weightOccupancy = occupancy;
-    if (mainRoadBlocked != null) whatIfMainRoadBlocked = mainRoadBlocked;
+    if (optimizationGoal != null) whatIfOptimizationGoal = optimizationGoal;
+    if (roadCondition != null) {
+      whatIfRoadCondition = roadCondition;
+      whatIfMainRoadBlocked = roadCondition == 'road_closed';
+    } else if (mainRoadBlocked != null) {
+      whatIfMainRoadBlocked = mainRoadBlocked;
+      whatIfRoadCondition = mainRoadBlocked ? 'road_closed' : 'heavy_traffic';
+    }
     if (scenarioTitle != null) activeScenarioTitle = scenarioTitle;
     _refreshWhatIfTopsisPreview();
     notifyListeners();
@@ -2012,14 +2504,36 @@ class KdsController extends ChangeNotifier {
         distanceWeight: weightDistance,
         occupancyWeight: weightOccupancy,
         mainRoadBlocked: whatIfMainRoadBlocked,
+        optimizationGoal: whatIfOptimizationGoal,
+        roadCondition: whatIfRoadCondition,
         blockedPointOverride:
             whatIfMainRoadBlocked ? whatIfScenarioPoint : null,
+        currentBaselineRoute: activeRoute,
       );
       final basePoly = activeRoute?.polyline ?? const <List<double>>[];
-      scenarioAlternativePolyline = _api.applyObstacleDetours(
-        basePoly,
-        [whatIfScenarioPoint],
-      );
+      if (whatIfRoadCondition == 'normal' && !whatIfMainRoadBlocked) {
+        final attendingSet = attendingIds.toSet();
+        final activeStudents =
+            students.where((s) => attendingSet.contains(s.id)).toList();
+        final candRoute = await _api.optimizeRoute(
+          busLocation: busLocation,
+          school: school,
+          allStudents: activeStudents,
+          attendingStudentIds: attendingIds,
+          blockedPoints: blockedPoints,
+          optimizationGoal: whatIfOptimizationGoal,
+          durationWeight: weightDuration,
+          distanceWeight: weightDistance,
+          trafficAvoidWeight: weightOccupancy,
+        );
+        scenarioAlternativePolyline =
+            candRoute.polyline.length >= 2 ? candRoute.polyline : basePoly;
+      } else {
+        scenarioAlternativePolyline = _api.applyObstacleDetours(
+          basePoly,
+          [whatIfScenarioPoint],
+        );
+      }
       _refreshWhatIfTopsisPreview();
     } finally {
       isRunningWhatIf = false;
