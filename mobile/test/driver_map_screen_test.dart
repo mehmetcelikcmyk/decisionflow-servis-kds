@@ -630,6 +630,34 @@ void main() {
       for (final s in samples) {
         expect(s.bearingDegrees, closeTo(90.0, 0.5));
       }
+
+      // Zoom arttıkça (12 -> 15 -> 18) ok boyutu ve çizgi kalınlığı aynı oranda büyümeli,
+      // saha metre aralığı ise ekran sıklığını sabit tutmak için ters orantılı daralmalı.
+      final z12 = ServiceMapView.zoomStyleFor(12.0);
+      final z15 = ServiceMapView.zoomStyleFor(15.0);
+      final z18 = ServiceMapView.zoomStyleFor(18.0);
+
+      expect(z12.primaryArrowSizeDp, lessThan(z15.primaryArrowSizeDp));
+      expect(z15.primaryArrowSizeDp, lessThan(z18.primaryArrowSizeDp));
+      expect(z12.activeCoreWidthDp, lessThan(z15.activeCoreWidthDp));
+      expect(z15.activeCoreWidthDp, lessThan(z18.activeCoreWidthDp));
+
+      // Ok / rota çekirdek oranı her yakınlaştırmada ~1.18 civarında korunmalı
+      expect(
+        z12.primaryArrowSizeDp / z12.activeCoreWidthDp,
+        closeTo(1.18, 0.14),
+      );
+      expect(
+        z15.primaryArrowSizeDp / z15.activeCoreWidthDp,
+        closeTo(1.18, 0.14),
+      );
+      expect(
+        z18.primaryArrowSizeDp / z18.activeCoreWidthDp,
+        closeTo(1.18, 0.14),
+      );
+
+      expect(z12.primarySpacingMeters, greaterThan(z15.primarySpacingMeters));
+      expect(z15.primarySpacingMeters, greaterThan(z18.primarySpacingMeters));
     },
   );
 }

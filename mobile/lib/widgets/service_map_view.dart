@@ -40,6 +40,35 @@ class RouteDirectionArrowSample {
   final bool isPrimaryLeg;
 }
 
+/// Harita yakınlaştırma (zoom) düzeyine göre orantılı çizgi kalınlığı, ok boyutu ve ok aralığı.
+class RouteZoomVisualStyle {
+  const RouteZoomVisualStyle({
+    required this.quantizedZoom,
+    required this.activeCoreWidthDp,
+    required this.activeCasingWidthDp,
+    required this.upcomingCoreWidthDp,
+    required this.upcomingCasingWidthDp,
+    required this.primaryArrowSizeDp,
+    required this.secondaryArrowSizeDp,
+    required this.primarySpacingMeters,
+    required this.secondarySpacingMeters,
+    required this.avoidPinRadiusMeters,
+    required this.visibleRadiusMeters,
+  });
+
+  final double quantizedZoom;
+  final int activeCoreWidthDp;
+  final int activeCasingWidthDp;
+  final int upcomingCoreWidthDp;
+  final int upcomingCasingWidthDp;
+  final double primaryArrowSizeDp;
+  final double secondaryArrowSizeDp;
+  final double primarySpacingMeters;
+  final double secondarySpacingMeters;
+  final double avoidPinRadiusMeters;
+  final double visibleRadiusMeters;
+}
+
 /// Resmi Google Maps SDK destekli ve güvenli yedek katmanlı hibrit servis haritası bileşeni.
 class ServiceMapView extends StatefulWidget {
   const ServiceMapView({
@@ -115,6 +144,51 @@ class ServiceMapView extends StatefulWidget {
     return (math.atan2(y, x) * (180.0 / math.pi) + 360.0) % 360.0;
   }
 
+  /// Yakınlaştırma (zoom) değerine göre rota kalınlığını, ok boyutunu ve metre cinsinden
+  /// ok sıklığını ekran oranını sabit tutacak biçimde hesaplar.
+  static RouteZoomVisualStyle zoomStyleFor(double zoom) {
+    final clamped = zoom.clamp(10.5, 19.5);
+    final quantized = (clamped * 4.0).round() / 4.0;
+    // t: zoom 11.5 -> 0.0, zoom 15.0 -> 0.5, zoom 18.5 -> 1.0
+    final t = ((quantized - 11.5) / 7.0).clamp(0.0, 1.0);
+
+    // Gaziantep enleminde (37.07°) 1 mantıksal pikselin (dp) sahadaki metre karşılığı
+    final metersPerDp =
+        156543.03 * math.cos(37.0715 * (math.pi / 180.0)) / math.pow(2.0, quantized);
+
+    final activeCore = (4.2 + 6.8 * t).round(); // 4 dp .. 11 dp
+    final activeCasing =
+        activeCore + (2.8 + 1.4 * t).round(); // 7 dp .. 15 dp
+    final upcomingCore = (3.0 + 4.5 * t).round(); // 3 dp .. 8 dp
+    final upcomingCasing = upcomingCore + (2.0 + 1.0 * t).round();
+
+    // Ok boyutu her zoom seviyesinde rota çekirdeğiyle birebir aynı oranda (yaklaşık 1.18x) kalır
+    final primaryArrowDp =
+        ((activeCore * 1.18) * 2.0).round() / 2.0; // 5.0 dp .. 13.0 dp
+    final secondaryArrowDp =
+        ((upcomingCore * 1.12) * 2.0).round() / 2.0; // 3.5 dp .. 9.0 dp
+
+    // Ekranda oklar arası mesafe her zoom düzeyinde sabit ~48 dp görünür
+    final primarySpacing = (metersPerDp * 48.0).clamp(11.0, 2600.0);
+    final secondarySpacing = (metersPerDp * 74.0).clamp(22.0, 3600.0);
+    final avoidRadius = (metersPerDp * 21.0).clamp(10.0, 460.0);
+    final visibleRadius = (metersPerDp * 920.0).clamp(220.0, 42000.0);
+
+    return RouteZoomVisualStyle(
+      quantizedZoom: quantized,
+      activeCoreWidthDp: activeCore,
+      activeCasingWidthDp: activeCasing,
+      upcomingCoreWidthDp: upcomingCore,
+      upcomingCasingWidthDp: upcomingCasing,
+      primaryArrowSizeDp: primaryArrowDp,
+      secondaryArrowSizeDp: secondaryArrowDp,
+      primarySpacingMeters: primarySpacing,
+      secondarySpacingMeters: secondarySpacing,
+      avoidPinRadiusMeters: avoidRadius,
+      visibleRadiusMeters: visibleRadius,
+    );
+  }
+
   /// Rota poligonu boyunca düz cadde kesimlerine tam hizalı yön okları örnekler.
   static List<RouteDirectionArrowSample> sampleRouteDirectionArrows(
     List<LatLng> points, {
@@ -124,14 +198,17 @@ class ServiceMapView extends StatefulWidget {
     double farSpacingMeters = 340.0,
     List<LatLng> avoidPoints = const [],
     double avoidRadiusMeters = 22.0,
+    LatLng? viewportCenter,
+    double? viewportRadiusMeters,
     bool isPrimaryLeg = true,
-    int maxArrows = 42,
+    int maxArrows = 56,
   }) {
     if (points.length < 2 || maxArrows <= 0) return const [];
 
     final samples = <RouteDirectionArrowSample>[];
     var cumMeters = 0.0;
     var nextTargetMeters = initialOffsetMeters;
+    final minStraightMeters = math.min(6.5, nearSpacingMeters * 0.42);
 
     for (var i = 0; i < points.length - 1; i++) {
       if (samples.length >= maxArrows) break;
@@ -141,38 +218,67 @@ class ServiceMapView extends StatefulWidget {
       if (segMeters < 0.5) continue;
 
       final segEndMeters = cumMeters + segMeters;
+
+      // Yüksek yakınlaştırmada ekran görüş alanı dışındaki uzak segmentleri hızlıca atla
+      if (viewportCenter != null && viewportRadiusMeters != null) {
+        final distA = haversineMeters(a, viewportCenter);
+        if (distA > viewportRadiusMeters + segMeters) {
+          cumMeters = segEndMeters;
+          if (nextTargetMeters < cumMeters) {
+            final step = cumMeters <= nearZoneMeters
+                ? nearSpacingMeters
+                : farSpacingMeters;
+            final jumps = ((cumMeters - nextTargetMeters) / step).ceil();
+            nextTargetMeters += math.max(1, jumps) * step;
+          }
+          continue;
+        }
+      }
+
       // Çok kısa kavşak kırılmalarında ok koymak yerine düz cadde kesimini bekle
-      if (segMeters < 7.0) {
+      if (segMeters < minStraightMeters) {
         if (nextTargetMeters < segEndMeters) {
-          nextTargetMeters = segEndMeters + 3.5;
+          nextTargetMeters = segEndMeters + minStraightMeters * 0.45;
         }
         cumMeters = segEndMeters;
         continue;
       }
 
       final segBearing = bearingDegrees(a, b);
-      while (nextTargetMeters <= segEndMeters - 2.5 &&
+      final edgePad = math.min(3.2, segMeters * 0.28);
+      while (nextTargetMeters <= segEndMeters - edgePad * 0.6 &&
           samples.length < maxArrows) {
         final rawLocal = nextTargetMeters - cumMeters;
-        final safeMargin = segMeters >= 11.0 ? 3.5 : segMeters * 0.35;
         final clampedLocal =
-            rawLocal.clamp(safeMargin, segMeters - safeMargin);
+            rawLocal.clamp(edgePad, math.max(edgePad, segMeters - edgePad));
         final t = (clampedLocal / segMeters).clamp(0.0, 1.0);
         final samplePt = LatLng(
           a.latitude + (b.latitude - a.latitude) * t,
           a.longitude + (b.longitude - a.longitude) * t,
         );
 
+        final outsideViewport = viewportCenter != null &&
+            viewportRadiusMeters != null &&
+            haversineMeters(samplePt, viewportCenter) > viewportRadiusMeters;
+
         var collidesWithPin = false;
-        for (final pin in avoidPoints) {
-          if (haversineMeters(samplePt, pin) < avoidRadiusMeters) {
-            collidesWithPin = true;
-            break;
+        if (!outsideViewport) {
+          for (final pin in avoidPoints) {
+            if (haversineMeters(samplePt, pin) < avoidRadiusMeters) {
+              collidesWithPin = true;
+              break;
+            }
           }
         }
 
-        if (collidesWithPin) {
-          nextTargetMeters += 26.0;
+        final step = nextTargetMeters <= nearZoneMeters
+            ? nearSpacingMeters
+            : farSpacingMeters;
+
+        if (outsideViewport) {
+          nextTargetMeters += step;
+        } else if (collidesWithPin) {
+          nextTargetMeters += math.max(step * 0.45, avoidRadiusMeters * 0.8);
         } else {
           samples.add(
             RouteDirectionArrowSample(
@@ -182,9 +288,6 @@ class ServiceMapView extends StatefulWidget {
               isPrimaryLeg: isPrimaryLeg,
             ),
           );
-          final step = nextTargetMeters <= nearZoneMeters
-              ? nearSpacingMeters
-              : farSpacingMeters;
           nextTargetMeters += step;
         }
       }
@@ -252,9 +355,18 @@ class _ServiceMapViewState extends State<ServiceMapView> {
   Set<gmaps.Marker> _googleMarkers = const <gmaps.Marker>{};
   int _markerBuildGen = 0;
 
+  late double _activeRenderZoom;
+  late LatLng _activeRenderCenter;
+  late double _latestCameraZoom;
+  late LatLng _latestCameraCenter;
+
   @override
   void initState() {
     super.initState();
+    _activeRenderZoom = widget.initialZoom;
+    _activeRenderCenter = widget.initialCenter;
+    _latestCameraZoom = widget.initialZoom;
+    _latestCameraCenter = widget.initialCenter;
     _ownsTileProvider = widget.tileProvider == null;
     _effectiveTileProvider = widget.tileProvider ??
         NetworkTileProvider(
@@ -303,18 +415,66 @@ class _ServiceMapViewState extends State<ServiceMapView> {
 
   void _handleExternalCameraRequest() {
     final req = widget.cameraRequest?.value;
+    if (req == null) return;
+    _latestCameraZoom = req.zoom;
+    _latestCameraCenter = LatLng(req.lat, req.lng);
+    _activeRenderZoom = req.zoom;
+    _activeRenderCenter = _latestCameraCenter;
+
     final ctrl = _googleMapController;
-    if (req == null || !_useNativeGoogleMap || ctrl == null) return;
-    ctrl.animateCamera(
-      gmaps.CameraUpdate.newCameraPosition(
-        gmaps.CameraPosition(
-          target: gmaps.LatLng(req.lat, req.lng),
-          zoom: req.zoom,
-          tilt: req.tilt,
-          bearing: req.bearing,
-        ),
-      ),
+    if (_useNativeGoogleMap) {
+      setState(() {});
+      _rebuildGoogleMarkers();
+      if (ctrl != null) {
+        ctrl.animateCamera(
+          gmaps.CameraUpdate.newCameraPosition(
+            gmaps.CameraPosition(
+              target: gmaps.LatLng(req.lat, req.lng),
+              zoom: req.zoom,
+              tilt: req.tilt,
+              bearing: req.bearing,
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  void _handleGoogleCameraMove(gmaps.CameraPosition position) {
+    _latestCameraZoom = position.zoom;
+    _latestCameraCenter =
+        LatLng(position.target.latitude, position.target.longitude);
+
+    final currentStyle = ServiceMapView.zoomStyleFor(_activeRenderZoom);
+    final zoomChangedEnough =
+        (position.zoom - _activeRenderZoom).abs() >= 0.25;
+    final pannedEnough = ServiceMapView.haversineMeters(
+          _latestCameraCenter,
+          _activeRenderCenter,
+        ) >=
+        currentStyle.visibleRadiusMeters * 0.36;
+
+    if (zoomChangedEnough || pannedEnough) {
+      _activeRenderZoom = position.zoom;
+      _activeRenderCenter = _latestCameraCenter;
+      setState(() {});
+      _rebuildGoogleMarkers();
+    }
+  }
+
+  void _handleGoogleCameraIdle() {
+    final currentStyle = ServiceMapView.zoomStyleFor(_activeRenderZoom);
+    final zoomDiff = (_latestCameraZoom - _activeRenderZoom).abs();
+    final panDiff = ServiceMapView.haversineMeters(
+      _latestCameraCenter,
+      _activeRenderCenter,
     );
+    if (zoomDiff >= 0.08 || panDiff >= currentStyle.visibleRadiusMeters * 0.14) {
+      _activeRenderZoom = _latestCameraZoom;
+      _activeRenderCenter = _latestCameraCenter;
+      setState(() {});
+      _rebuildGoogleMarkers();
+    }
   }
 
   List<LatLng> _toLatLngList(List<List<double>> coords) {
@@ -479,18 +639,21 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     return (currentLeg: currentLeg, upcomingLegs: upcomingLegs);
   }
 
-  /// Aktif rota üzerindeki yön oklarını (birincil aktif etap + ikincil gelecek etaplar) üretir.
+  /// Aktif rota üzerindeki yön oklarını güncel zoom ölçeğine göre üretir.
   ({
     List<RouteDirectionArrowSample> arrows,
     Color primaryCasingColor,
     Color secondaryCasingColor,
+    RouteZoomVisualStyle zoomStyle,
   }) _computeActiveRouteArrows() {
+    final zoomStyle = ServiceMapView.zoomStyleFor(_activeRenderZoom);
     final activePoints = _toLatLngList(widget.activePolyline);
     if (activePoints.length < 2) {
       return (
         arrows: const [],
         primaryCasingColor: _activeRouteCasingColor,
         secondaryCasingColor: const Color(0xFF1E3A8A),
+        zoomStyle: zoomStyle,
       );
     }
 
@@ -506,6 +669,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         arrows: const [],
         primaryCasingColor: _activeRouteCasingColor,
         secondaryCasingColor: const Color(0xFF1E3A8A),
+        zoomStyle: zoomStyle,
       );
     }
 
@@ -538,29 +702,36 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     ];
 
     final legs = _splitRemainingAtNextStop(split.remaining);
-    final isPreTripOverview = widget.routeCandidates.isNotEmpty && !isEmergency;
+    final spacing = zoomStyle.primarySpacingMeters;
+    final secSpacing = zoomStyle.secondarySpacingMeters;
 
     final primaryArrows = ServiceMapView.sampleRouteDirectionArrows(
       legs.currentLeg,
-      initialOffsetMeters: isPreTripOverview ? 90.0 : 38.0,
-      nearZoneMeters: isPreTripOverview ? 900.0 : 2000.0,
-      nearSpacingMeters: isPreTripOverview ? 190.0 : 80.0,
-      farSpacingMeters: isPreTripOverview ? 360.0 : 210.0,
+      initialOffsetMeters: math.max(12.0, spacing * 0.55),
+      nearZoneMeters: 50000.0,
+      nearSpacingMeters: spacing,
+      farSpacingMeters: spacing,
       avoidPoints: avoidPins,
+      avoidRadiusMeters: zoomStyle.avoidPinRadiusMeters,
+      viewportCenter: _activeRenderCenter,
+      viewportRadiusMeters: zoomStyle.visibleRadiusMeters,
       isPrimaryLeg: true,
-      maxArrows: legs.upcomingLegs.isNotEmpty ? 32 : 44,
+      maxArrows: legs.upcomingLegs.isNotEmpty ? 42 : 56,
     );
 
     final secondaryArrows = legs.upcomingLegs.length >= 2
         ? ServiceMapView.sampleRouteDirectionArrows(
             legs.upcomingLegs,
-            initialOffsetMeters: 75.0,
-            nearZoneMeters: 1200.0,
-            nearSpacingMeters: 250.0,
-            farSpacingMeters: 400.0,
+            initialOffsetMeters: math.max(18.0, secSpacing * 0.55),
+            nearZoneMeters: 50000.0,
+            nearSpacingMeters: secSpacing,
+            farSpacingMeters: secSpacing,
             avoidPoints: avoidPins,
+            avoidRadiusMeters: zoomStyle.avoidPinRadiusMeters,
+            viewportCenter: _activeRenderCenter,
+            viewportRadiusMeters: zoomStyle.visibleRadiusMeters,
             isPrimaryLeg: false,
-            maxArrows: 26,
+            maxArrows: 30,
           )
         : const <RouteDirectionArrowSample>[];
 
@@ -568,6 +739,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       arrows: [...secondaryArrows, ...primaryArrows],
       primaryCasingColor: primaryCasing,
       secondaryCasingColor: const Color(0xFF1E3A8A),
+      zoomStyle: zoomStyle,
     );
   }
 
@@ -576,6 +748,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
   // ---------------------------------------------------------------------------
   Set<gmaps.Polyline> _buildGooglePolylines() {
     final polylines = <gmaps.Polyline>{};
+    final zoomStyle = ServiceMapView.zoomStyleFor(_activeRenderZoom);
     final oldPoints = _toLatLngList(widget.previousPolyline);
     final activePoints = _toLatLngList(widget.activePolyline);
     final extraTrailPoints = _toLatLngList(widget.completedTrailPolyline);
@@ -642,8 +815,10 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         final cand = unselected[idx];
         final pts = _toLatLngList(cand.polyline);
         if (pts.length < 2) continue;
-        // En alt katman daha genis (14px), orta katman 10px, en ust secili rota 5-7px
-        final widthPx = idx == 0 ? 14 : 10;
+        // En alt katman daha genis, orta katman ara kalinlikta, secili ust rota ise zoom ile orantili
+        final widthPx = idx == 0
+            ? zoomStyle.activeCasingWidthDp + 6
+            : zoomStyle.activeCasingWidthDp + 2;
         final zLayer = idx == 0 ? 6 : 8;
         polylines.add(
           gmaps.Polyline(
@@ -695,7 +870,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
             gmaps.Polyline(
               polylineId: const gmaps.PolylineId('upcoming_legs_casing'),
               points: upcomingGPts,
-              width: 7,
+              width: zoomStyle.upcomingCasingWidthDp,
               color: const Color(0xFF1E3A8A).withValues(alpha: 0.34),
               startCap: gmaps.Cap.roundCap,
               endCap: gmaps.Cap.roundCap,
@@ -707,7 +882,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
             gmaps.Polyline(
               polylineId: const gmaps.PolylineId('upcoming_legs_core'),
               points: upcomingGPts,
-              width: 4,
+              width: zoomStyle.upcomingCoreWidthDp,
               color: const Color(0xFF60A5FA).withValues(alpha: 0.72),
               startCap: gmaps.Cap.roundCap,
               endCap: gmaps.Cap.roundCap,
@@ -717,7 +892,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           );
         }
 
-        // 2) Şu an gidilen birincil aktif etap (veya seçili KDS rotası): koyu bordürlü canlı ana çizgi
+        // 2) Şu an gidilen birincil aktif etap (veya seçili KDS rotası): zoom ile orantılı ana çizgi
         final gPts = _toGoogleLatLngList(legs.currentLeg);
         final topCasingColor = selectedCandidate != null && !isEmergency
             ? selectedCandidate.casingColor
@@ -735,7 +910,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_casing'),
             points: gPts,
-            width: isEmergency ? 10 : (selectedCandidate != null ? 8 : 10),
+            width: zoomStyle.activeCasingWidthDp,
             color: topCasingColor,
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
@@ -748,7 +923,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_core'),
             points: gPts,
-            width: isEmergency ? 6 : (selectedCandidate != null ? 5 : 6),
+            width: zoomStyle.activeCoreWidthDp,
             color: coreColor,
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
@@ -783,18 +958,20 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     final gen = ++_markerBuildGen;
     final nextMarkers = <gmaps.Marker>{};
 
-    // 0. Rota gidiş yönü okları (3B yol düzlemine yapışık flat: true chevron oklar)
+    // 0. Rota gidiş yönü okları (zoom düzeyiyle birebir aynı oranda büyüyüp küçülen flat chevronlar)
     final arrowBundle = _computeActiveRouteArrows();
     if (arrowBundle.arrows.isNotEmpty) {
       final primaryArrowIcon =
           await GoogleMapsPinFactory.routeDirectionArrowPin(
         casingColor: arrowBundle.primaryCasingColor,
         isPrimary: true,
+        sizeDp: arrowBundle.zoomStyle.primaryArrowSizeDp,
       );
       final secondaryArrowIcon =
           await GoogleMapsPinFactory.routeDirectionArrowPin(
         casingColor: arrowBundle.secondaryCasingColor,
         isPrimary: false,
+        sizeDp: arrowBundle.zoomStyle.secondaryArrowSizeDp,
       );
 
       for (var i = 0; i < arrowBundle.arrows.length; i++) {
@@ -1087,12 +1264,14 @@ class _ServiceMapViewState extends State<ServiceMapView> {
   List<Marker> _buildMarkers() {
     final markers = <Marker>[];
 
-    // Yedek katmanda da rota gidiş yönü oklarını çiz (ikincil altta, birincil üstte)
+    // Yedek katmanda da rota gidiş yönü oklarını zoom ölçeğine göre çiz
     final arrowBundle = _computeActiveRouteArrows();
     var taggedFirstPrimary = false;
     for (var i = 0; i < arrowBundle.arrows.length; i++) {
       final sample = arrowBundle.arrows[i];
-      final size = sample.isPrimaryLeg ? 16.0 : 13.0;
+      final size = sample.isPrimaryLeg
+          ? arrowBundle.zoomStyle.primaryArrowSizeDp + 2.0
+          : arrowBundle.zoomStyle.secondaryArrowSizeDp + 2.0;
       final borderCol = sample.isPrimaryLeg
           ? arrowBundle.primaryCasingColor
           : arrowBundle.secondaryCasingColor;
@@ -1351,6 +1530,8 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         onMapCreated: (ctrl) {
           _googleMapController = ctrl;
         },
+        onCameraMove: _handleGoogleCameraMove,
+        onCameraIdle: _handleGoogleCameraIdle,
         onTap: (pt) =>
             widget.onMapTap?.call(LatLng(pt.latitude, pt.longitude)),
         onLongPress: (pt) =>
@@ -1370,6 +1551,25 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         interactionOptions: const InteractionOptions(
           flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
         ),
+        onPositionChanged: (camera, hasGesture) {
+          _latestCameraZoom = camera.zoom;
+          _latestCameraCenter = camera.center;
+          final currentStyle = ServiceMapView.zoomStyleFor(_activeRenderZoom);
+          if ((camera.zoom - _activeRenderZoom).abs() >= 0.25 ||
+              ServiceMapView.haversineMeters(
+                    camera.center,
+                    _activeRenderCenter,
+                  ) >=
+                  currentStyle.visibleRadiusMeters * 0.38) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              setState(() {
+                _activeRenderZoom = camera.zoom;
+                _activeRenderCenter = camera.center;
+              });
+            });
+          }
+        },
         onTap: (_, point) => widget.onMapTap?.call(point),
         onLongPress: (_, point) => widget.onMapLongPress?.call(point),
       ),

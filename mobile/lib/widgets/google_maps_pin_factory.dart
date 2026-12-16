@@ -357,48 +357,56 @@ class GoogleMapsPinFactory {
     return desc;
   }
 
-  /// Rota cizgisi uzerinde gidis yonunu gosteren 3B yol duzlemine yapisik (flat) beyaz ok isaretcisi.
-  /// Kuzey (0 derece = yukari) yonunde cizilir; GoogleMap Marker.rotation ile yol acisina dondurulur.
+  /// Rota cizgisi icinde gidis yonunu gosteren, zoom seviyesine gore boyutu orantili degisen
+  /// 3B yol duzlemine yapisik (flat) Google Navigation stili beyaz chevron ok isaretcisi.
   static Future<gmaps.BitmapDescriptor> routeDirectionArrowPin({
     required Color casingColor,
     required bool isPrimary,
+    required double sizeDp,
   }) async {
-    final key = 'route_dir_arrow_v2_${casingColor.toARGB32()}_$isPrimary';
+    final quantizedDp = (sizeDp * 2.0).round() / 2.0;
+    final key =
+        'route_dir_chevron_v3_${casingColor.toARGB32()}_${isPrimary}_$quantizedDp';
     if (_cache.containsKey(key)) return _cache[key]!;
 
     final bytes = await _drawToPng(
       width: 64,
       height: 64,
       paintFn: (canvas, _) {
-        final arrowPath = Path()
-          ..moveTo(32, 9)
-          ..lineTo(52, 47)
-          ..lineTo(32, 35)
-          ..lineTo(12, 47)
-          ..close();
+        final chevronPath = Path()
+          ..moveTo(14, 43)
+          ..lineTo(32, 19)
+          ..lineTo(50, 43);
 
-        // Koyu dis kontur (mavi/kirmizi/mor/yesil rota borduruyle butunlesir ve net kontrast saglar)
+        // Rota borduruyle uyumlu dis kontur
         canvas.drawPath(
-          arrowPath,
+          chevronPath,
           Paint()
-            ..color = casingColor.withValues(alpha: isPrimary ? 0.95 : 0.72)
+            ..color = casingColor.withValues(alpha: isPrimary ? 0.92 : 0.68)
             ..style = PaintingStyle.stroke
-            ..strokeWidth = 8.5
+            ..strokeWidth = 18.5
+            ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round,
         );
 
-        // Parlak beyaz yon oku dolgusu
+        // Rota cekirdeginin tam icine oturan parlak beyaz yon seridi
         canvas.drawPath(
-          arrowPath,
+          chevronPath,
           Paint()
-            ..color = Colors.white.withValues(alpha: isPrimary ? 0.98 : 0.86)
-            ..style = PaintingStyle.fill,
+            ..color = Colors.white.withValues(alpha: isPrimary ? 0.98 : 0.88)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 11.5
+            ..strokeCap = StrokeCap.round
+            ..strokeJoin = StrokeJoin.round,
         );
       },
     );
 
-    final px = isPrimary ? 14.5 : 11.5;
-    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: px, height: px);
+    final desc = gmaps.BitmapDescriptor.bytes(
+      bytes,
+      width: quantizedDp,
+      height: quantizedDp,
+    );
     _cache[key] = desc;
     return desc;
   }
