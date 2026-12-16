@@ -357,6 +357,52 @@ class GoogleMapsPinFactory {
     return desc;
   }
 
+  /// Rota cizgisi uzerinde gidis yonunu gosteren 3B yol duzlemine yapisik (flat) beyaz ok isaretcisi.
+  /// Kuzey (0 derece = yukari) yonunde cizilir; GoogleMap Marker.rotation ile yol acisina dondurulur.
+  static Future<gmaps.BitmapDescriptor> routeDirectionArrowPin({
+    required Color casingColor,
+    required bool isPrimary,
+  }) async {
+    final key = 'route_dir_arrow_v2_${casingColor.toARGB32()}_$isPrimary';
+    if (_cache.containsKey(key)) return _cache[key]!;
+
+    final bytes = await _drawToPng(
+      width: 64,
+      height: 64,
+      paintFn: (canvas, _) {
+        final arrowPath = Path()
+          ..moveTo(32, 9)
+          ..lineTo(52, 47)
+          ..lineTo(32, 35)
+          ..lineTo(12, 47)
+          ..close();
+
+        // Koyu dis kontur (mavi/kirmizi/mor/yesil rota borduruyle butunlesir ve net kontrast saglar)
+        canvas.drawPath(
+          arrowPath,
+          Paint()
+            ..color = casingColor.withValues(alpha: isPrimary ? 0.95 : 0.72)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 8.5
+            ..strokeJoin = StrokeJoin.round,
+        );
+
+        // Parlak beyaz yon oku dolgusu
+        canvas.drawPath(
+          arrowPath,
+          Paint()
+            ..color = Colors.white.withValues(alpha: isPrimary ? 0.98 : 0.86)
+            ..style = PaintingStyle.fill,
+        );
+      },
+    );
+
+    final px = isPrimary ? 14.5 : 11.5;
+    final desc = gmaps.BitmapDescriptor.bytes(bytes, width: px, height: px);
+    _cache[key] = desc;
+    return desc;
+  }
+
   static void _drawMaterialIcon(
     Canvas canvas, {
     required IconData icon,

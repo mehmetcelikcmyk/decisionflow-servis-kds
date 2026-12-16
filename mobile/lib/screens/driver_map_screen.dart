@@ -839,8 +839,8 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
 
     final gpsStatusLabel = ctrl.isLiveGpsEnabled
         ? (ctrl.deviceGpsAccuracyMeters != null
-            ? 'Canlı GPS ±${ctrl.deviceGpsAccuracyMeters!.toStringAsFixed(0)} m • ${ctrl.liveTrafficBadgeText}'
-            : 'Canlı GPS Aktif • ${ctrl.liveTrafficBadgeText}')
+            ? '${ctrl.isInAppNavigationActive ? "GPS" : "Canlı GPS"} ±${ctrl.deviceGpsAccuracyMeters!.toStringAsFixed(0)} m • ${ctrl.liveTrafficBadgeText}'
+            : 'Canlı GPS • ${ctrl.liveTrafficBadgeText}')
         : '${ctrl.estimatedSchoolArrivalMin.toStringAsFixed(0)} dk • ${ctrl.remainingDistanceKm.toStringAsFixed(1)} km • ${ctrl.liveTrafficBadgeText}';
 
     return SizedBox.expand(
@@ -1018,11 +1018,13 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                                           ),
                                           if (!isEmergency &&
                                               ctrl.hasPassedRoute) ...[
-                                            const SizedBox(width: 6),
+                                            const SizedBox(width: 5),
                                             Text(
                                               '• Geçilen Yol',
+                                              maxLines: 1,
+                                              softWrap: false,
                                               style: TextStyle(
-                                                fontSize: 10.5,
+                                                fontSize: 10,
                                                 fontWeight: FontWeight.w700,
                                                 color:
                                                     ctrl.isInAppNavigationActive
@@ -1031,6 +1033,7 @@ class _DriverMapScreenState extends State<DriverMapScreen> {
                                                             .textSecondary,
                                               ),
                                             ),
+                                            const SizedBox(width: 2),
                                           ],
                                         ],
                                       ),

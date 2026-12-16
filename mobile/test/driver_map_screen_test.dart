@@ -9,6 +9,7 @@ import 'package:decisionflow_mobile/widgets/service_map_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 
 /// Testlerde ağ isteği atmadan 1x1 şeffaf PNG döndüren TileProvider.
 class _FakeTileProvider extends TileProvider {
@@ -587,6 +588,48 @@ void main() {
       expect(controller.isTripStarted, isTrue);
       expect(controller.isInAppNavigationActive, isTrue);
       expect(find.byKey(const Key('kds_route_candidate_shortest')), findsNothing);
+      // Rota çizgisi üzerinde gidiş yönü oku görünmeli
+      expect(find.byKey(const Key('route_direction_arrow_0')), findsOneWidget);
+    },
+  );
+
+  test(
+    'Rota gidiş yönü okları (sampleRouteDirectionArrows) pusula açılarını doğru hesaplar ve pin çakışmasını önler',
+    () {
+      const center = LatLng(37.0700, 37.3500);
+      // Kuzey (0°), Doğu (90°), Güney (180°), Batı (270°) doğrulaması
+      expect(
+        ServiceMapView.bearingDegrees(center, const LatLng(37.0720, 37.3500)),
+        closeTo(0.0, 0.5),
+      );
+      expect(
+        ServiceMapView.bearingDegrees(center, const LatLng(37.0700, 37.3525)),
+        closeTo(90.0, 0.5),
+      );
+      expect(
+        ServiceMapView.bearingDegrees(center, const LatLng(37.0680, 37.3500)),
+        closeTo(180.0, 0.5),
+      );
+      expect(
+        ServiceMapView.bearingDegrees(center, const LatLng(37.0700, 37.3475)),
+        closeTo(270.0, 0.5),
+      );
+
+      // ~330 metrelik doğu yönlü cadde üzerinde 80m aralıkla yön okları üretilmeli
+      const street = <LatLng>[
+        LatLng(37.0700, 37.3500),
+        LatLng(37.0700, 37.3538),
+      ];
+      final samples = ServiceMapView.sampleRouteDirectionArrows(
+        street,
+        initialOffsetMeters: 40.0,
+        nearSpacingMeters: 80.0,
+        avoidPoints: const [LatLng(37.0700, 37.3500)],
+      );
+      expect(samples.length, greaterThanOrEqualTo(3));
+      for (final s in samples) {
+        expect(s.bearingDegrees, closeTo(90.0, 0.5));
+      }
     },
   );
 }

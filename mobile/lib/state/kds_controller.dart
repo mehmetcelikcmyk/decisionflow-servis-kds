@@ -551,9 +551,14 @@ class KdsController extends ChangeNotifier {
     );
   }
 
+  /// Yakınlık tabanlı sıra öne çekme eşiği (metre).
+  /// Servis bir durağın 450 metre yakınına girdiğinde o öğrenci otomatik öne gelir;
+  /// daha uzaktayken KDS rota sırasındaki ilk bekleyen durak hedef kalır.
+  static const double dynamicStopFocusThresholdMeters = 450.0;
+
   /// Sıradaki alınacak öğrenci durağı.
-  /// Canlı GPS aktifken telefonun fiziksel olarak en yakın olduğu bekleyen öğrenciyi
-  /// otomatik öne getirir; simülasyon modunda rota sırasındaki ilk bekleyen öğrenciyi döndürür.
+  /// Canlı GPS aktifken servis herhangi bir bekleyen durağın 450 metre yakınına girdiğinde
+  /// o öğrenciyi otomatik öne getirir; uzaktayken KDS rota sırasındaki ilk durağı korur.
   StudentModel? get nextPendingStudent {
     final pending = pendingStudentsInOrder;
     if (pending.isEmpty) return null;
@@ -578,7 +583,9 @@ class KdsController extends ChangeNotifier {
           nearest = cand;
         }
       }
-      return nearest;
+      if (bestMeters <= dynamicStopFocusThresholdMeters) {
+        return nearest;
+      }
     }
     return pending.first;
   }

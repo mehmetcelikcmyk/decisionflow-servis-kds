@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -21,6 +23,21 @@ enum MapRouteMode {
 
   /// Acil durum hastane yönlendirme rotası.
   emergency,
+}
+
+/// Rota çizgisi üzerindeki yön oku örnek noktası.
+class RouteDirectionArrowSample {
+  const RouteDirectionArrowSample({
+    required this.lat,
+    required this.lng,
+    required this.bearingDegrees,
+    this.isPrimaryLeg = true,
+  });
+
+  final double lat;
+  final double lng;
+  final double bearingDegrees;
+  final bool isPrimaryLeg;
 }
 
 /// Resmi Google Maps SDK destekli ve güvenli yedek katmanlı hibrit servis haritası bileşeni.
@@ -71,6 +88,112 @@ class ServiceMapView extends StatefulWidget {
 
   /// Gaziantep pilot bölgesi merkez koordinatı.
   static const LatLng defaultGaziantepCenter = LatLng(37.0715, 37.3525);
+
+  /// İki koordinat arasındaki mesafeyi metre cinsinden hesaplar.
+  static double haversineMeters(LatLng a, LatLng b) {
+    const earthRadius = 6371000.0;
+    final dLat = (b.latitude - a.latitude) * (math.pi / 180.0);
+    final dLng = (b.longitude - a.longitude) * (math.pi / 180.0);
+    final sinLat = math.sin(dLat / 2);
+    final sinLng = math.sin(dLng / 2);
+    final h = sinLat * sinLat +
+        math.cos(a.latitude * (math.pi / 180.0)) *
+            math.cos(b.latitude * (math.pi / 180.0)) *
+            sinLng *
+            sinLng;
+    return 2 * earthRadius * math.atan2(math.sqrt(h), math.sqrt(1 - h));
+  }
+
+  /// İki koordinat arasındaki kuzey referanslı saat yönü pusula açısını (0..360) hesaplar.
+  static double bearingDegrees(LatLng from, LatLng to) {
+    final phi1 = from.latitude * (math.pi / 180.0);
+    final phi2 = to.latitude * (math.pi / 180.0);
+    final dLambda = (to.longitude - from.longitude) * (math.pi / 180.0);
+    final y = math.sin(dLambda) * math.cos(phi2);
+    final x = math.cos(phi1) * math.sin(phi2) -
+        math.sin(phi1) * math.cos(phi2) * math.cos(dLambda);
+    return (math.atan2(y, x) * (180.0 / math.pi) + 360.0) % 360.0;
+  }
+
+  /// Rota poligonu boyunca düz cadde kesimlerine tam hizalı yön okları örnekler.
+  static List<RouteDirectionArrowSample> sampleRouteDirectionArrows(
+    List<LatLng> points, {
+    double initialOffsetMeters = 40.0,
+    double nearZoneMeters = 1800.0,
+    double nearSpacingMeters = 85.0,
+    double farSpacingMeters = 340.0,
+    List<LatLng> avoidPoints = const [],
+    double avoidRadiusMeters = 22.0,
+    bool isPrimaryLeg = true,
+    int maxArrows = 42,
+  }) {
+    if (points.length < 2 || maxArrows <= 0) return const [];
+
+    final samples = <RouteDirectionArrowSample>[];
+    var cumMeters = 0.0;
+    var nextTargetMeters = initialOffsetMeters;
+
+    for (var i = 0; i < points.length - 1; i++) {
+      if (samples.length >= maxArrows) break;
+      final a = points[i];
+      final b = points[i + 1];
+      final segMeters = haversineMeters(a, b);
+      if (segMeters < 0.5) continue;
+
+      final segEndMeters = cumMeters + segMeters;
+      // Çok kısa kavşak kırılmalarında ok koymak yerine düz cadde kesimini bekle
+      if (segMeters < 7.0) {
+        if (nextTargetMeters < segEndMeters) {
+          nextTargetMeters = segEndMeters + 3.5;
+        }
+        cumMeters = segEndMeters;
+        continue;
+      }
+
+      final segBearing = bearingDegrees(a, b);
+      while (nextTargetMeters <= segEndMeters - 2.5 &&
+          samples.length < maxArrows) {
+        final rawLocal = nextTargetMeters - cumMeters;
+        final safeMargin = segMeters >= 11.0 ? 3.5 : segMeters * 0.35;
+        final clampedLocal =
+            rawLocal.clamp(safeMargin, segMeters - safeMargin);
+        final t = (clampedLocal / segMeters).clamp(0.0, 1.0);
+        final samplePt = LatLng(
+          a.latitude + (b.latitude - a.latitude) * t,
+          a.longitude + (b.longitude - a.longitude) * t,
+        );
+
+        var collidesWithPin = false;
+        for (final pin in avoidPoints) {
+          if (haversineMeters(samplePt, pin) < avoidRadiusMeters) {
+            collidesWithPin = true;
+            break;
+          }
+        }
+
+        if (collidesWithPin) {
+          nextTargetMeters += 26.0;
+        } else {
+          samples.add(
+            RouteDirectionArrowSample(
+              lat: samplePt.latitude,
+              lng: samplePt.longitude,
+              bearingDegrees: segBearing,
+              isPrimaryLeg: isPrimaryLeg,
+            ),
+          );
+          final step = nextTargetMeters <= nearZoneMeters
+              ? nearSpacingMeters
+              : farSpacingMeters;
+          nextTargetMeters += step;
+        }
+      }
+
+      cumMeters = segEndMeters;
+    }
+
+    return samples;
+  }
 
   final GeoPointModel busLocation;
   final String driverPlate;
@@ -293,6 +416,161 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     return (passed: passed, remaining: remaining);
   }
 
+  /// Aktif sefer sırasında kalan rotayı "sıradaki hedef durağa giden aktif etap" ve
+  /// "sonraki duraklara devam eden gelecek etaplar" olarak ikiye ayırır.
+  /// Böylece aynı mahallede farklı duraklar için dönen sokaklar birbirine karışmaz.
+  ({List<LatLng> currentLeg, List<LatLng> upcomingLegs})
+      _splitRemainingAtNextStop(List<LatLng> remaining) {
+    if (remaining.length < 3 ||
+        widget.routeCandidates.isNotEmpty ||
+        widget.routeMode == MapRouteMode.emergency ||
+        widget.nextPendingStudentId == null) {
+      return (currentLeg: remaining, upcomingLegs: const []);
+    }
+
+    final stIdx =
+        widget.students.indexWhere((s) => s.id == widget.nextPendingStudentId);
+    if (stIdx == -1) {
+      return (currentLeg: remaining, upcomingLegs: const []);
+    }
+    final targetPt =
+        LatLng(widget.students[stIdx].lat, widget.students[stIdx].lng);
+
+    // Rota üzerinde hedef durağın yakınına (<= 190m) ilk giriş noktasındaki yerel minimumu bul
+    int? bestSegIdx;
+    LatLng? bestProj;
+    var bestMeters = double.infinity;
+    var enteredZone = false;
+
+    for (var i = 0; i < remaining.length - 1; i++) {
+      final proj = _projectOntoSegment(remaining[i], remaining[i + 1], targetPt);
+      final dMeters = ServiceMapView.haversineMeters(proj, targetPt);
+      if (dMeters <= 190.0) {
+        enteredZone = true;
+        if (dMeters < bestMeters) {
+          bestMeters = dMeters;
+          bestSegIdx = i;
+          bestProj = proj;
+        }
+      } else if (enteredZone && dMeters > 260.0) {
+        // İlk geçiş tamamlandı; dönüş kolundaki başka bir yakınsamayı alma
+        break;
+      }
+    }
+
+    if (bestSegIdx == null ||
+        bestProj == null ||
+        bestSegIdx >= remaining.length - 2) {
+      return (currentLeg: remaining, upcomingLegs: const []);
+    }
+
+    final currentLeg = <LatLng>[
+      ...remaining.sublist(0, bestSegIdx + 1),
+      bestProj,
+    ];
+    final upcomingLegs = <LatLng>[
+      bestProj,
+      ...remaining.sublist(bestSegIdx + 1),
+    ];
+
+    if (currentLeg.length < 2 || upcomingLegs.length < 2) {
+      return (currentLeg: remaining, upcomingLegs: const []);
+    }
+    return (currentLeg: currentLeg, upcomingLegs: upcomingLegs);
+  }
+
+  /// Aktif rota üzerindeki yön oklarını (birincil aktif etap + ikincil gelecek etaplar) üretir.
+  ({
+    List<RouteDirectionArrowSample> arrows,
+    Color primaryCasingColor,
+    Color secondaryCasingColor,
+  }) _computeActiveRouteArrows() {
+    final activePoints = _toLatLngList(widget.activePolyline);
+    if (activePoints.length < 2) {
+      return (
+        arrows: const [],
+        primaryCasingColor: _activeRouteCasingColor,
+        secondaryCasingColor: const Color(0xFF1E3A8A),
+      );
+    }
+
+    final busLatLng = LatLng(widget.busLocation.lat, widget.busLocation.lng);
+    final shouldSplit =
+        widget.fadePassedRoute && widget.routeMode != MapRouteMode.emergency;
+    final split = shouldSplit
+        ? _splitRouteAtBus(activePoints, busLatLng)
+        : (passed: const <LatLng>[], remaining: activePoints);
+
+    if (split.remaining.length < 2) {
+      return (
+        arrows: const [],
+        primaryCasingColor: _activeRouteCasingColor,
+        secondaryCasingColor: const Color(0xFF1E3A8A),
+      );
+    }
+
+    RouteCandidateModel? selectedCandidate;
+    if (widget.routeCandidates.isNotEmpty &&
+        widget.routeMode != MapRouteMode.emergency) {
+      final idx = widget.routeCandidates
+          .indexWhere((c) => c.id == widget.selectedRouteCandidateId);
+      selectedCandidate = idx != -1
+          ? widget.routeCandidates[idx]
+          : widget.routeCandidates.firstWhere(
+              (c) => c.isRecommended,
+              orElse: () => widget.routeCandidates.first,
+            );
+    }
+
+    final isEmergency = widget.routeMode == MapRouteMode.emergency;
+    final primaryCasing = selectedCandidate != null && !isEmergency
+        ? selectedCandidate.casingColor
+        : _activeRouteCasingColor;
+
+    final avoidPins = <LatLng>[
+      busLatLng,
+      LatLng(widget.school.lat, widget.school.lng),
+      for (final s in widget.students)
+        if (!widget.skippedStudentIds.contains(s.id)) LatLng(s.lat, s.lng),
+      if (widget.recommendedHospitalId != null)
+        for (final h in widget.hospitals)
+          if (h.id == widget.recommendedHospitalId) LatLng(h.lat, h.lng),
+    ];
+
+    final legs = _splitRemainingAtNextStop(split.remaining);
+    final isPreTripOverview = widget.routeCandidates.isNotEmpty && !isEmergency;
+
+    final primaryArrows = ServiceMapView.sampleRouteDirectionArrows(
+      legs.currentLeg,
+      initialOffsetMeters: isPreTripOverview ? 90.0 : 38.0,
+      nearZoneMeters: isPreTripOverview ? 900.0 : 2000.0,
+      nearSpacingMeters: isPreTripOverview ? 190.0 : 80.0,
+      farSpacingMeters: isPreTripOverview ? 360.0 : 210.0,
+      avoidPoints: avoidPins,
+      isPrimaryLeg: true,
+      maxArrows: legs.upcomingLegs.isNotEmpty ? 32 : 44,
+    );
+
+    final secondaryArrows = legs.upcomingLegs.length >= 2
+        ? ServiceMapView.sampleRouteDirectionArrows(
+            legs.upcomingLegs,
+            initialOffsetMeters: 75.0,
+            nearZoneMeters: 1200.0,
+            nearSpacingMeters: 250.0,
+            farSpacingMeters: 400.0,
+            avoidPoints: avoidPins,
+            isPrimaryLeg: false,
+            maxArrows: 26,
+          )
+        : const <RouteDirectionArrowSample>[];
+
+    return (
+      arrows: [...secondaryArrows, ...primaryArrows],
+      primaryCasingColor: primaryCasing,
+      secondaryCasingColor: const Color(0xFF1E3A8A),
+    );
+  }
+
   // ---------------------------------------------------------------------------
   // RESMİ GOOGLE MAPS SDK ROTA ÇİZİMLERİ (Çift katmanlı Google Navigation stili)
   // ---------------------------------------------------------------------------
@@ -407,8 +685,40 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       }
 
       if (split.remaining.length >= 2) {
-        final gPts = _toGoogleLatLngList(split.remaining);
         final isEmergency = widget.routeMode == MapRouteMode.emergency;
+        final legs = _splitRemainingAtNextStop(split.remaining);
+
+        // 1) Sıradaki duraktan sonraki gelecek etaplar: daha açık gök mavisi (karışıklığı önler)
+        if (legs.upcomingLegs.length >= 2) {
+          final upcomingGPts = _toGoogleLatLngList(legs.upcomingLegs);
+          polylines.add(
+            gmaps.Polyline(
+              polylineId: const gmaps.PolylineId('upcoming_legs_casing'),
+              points: upcomingGPts,
+              width: 7,
+              color: const Color(0xFF1E3A8A).withValues(alpha: 0.34),
+              startCap: gmaps.Cap.roundCap,
+              endCap: gmaps.Cap.roundCap,
+              jointType: gmaps.JointType.round,
+              zIndex: 9,
+            ),
+          );
+          polylines.add(
+            gmaps.Polyline(
+              polylineId: const gmaps.PolylineId('upcoming_legs_core'),
+              points: upcomingGPts,
+              width: 4,
+              color: const Color(0xFF60A5FA).withValues(alpha: 0.72),
+              startCap: gmaps.Cap.roundCap,
+              endCap: gmaps.Cap.roundCap,
+              jointType: gmaps.JointType.round,
+              zIndex: 10,
+            ),
+          );
+        }
+
+        // 2) Şu an gidilen birincil aktif etap (veya seçili KDS rotası): koyu bordürlü canlı ana çizgi
+        final gPts = _toGoogleLatLngList(legs.currentLeg);
         final topCasingColor = selectedCandidate != null && !isEmergency
             ? selectedCandidate.casingColor
             : _activeRouteCasingColor;
@@ -419,14 +729,13 @@ class _ServiceMapViewState extends State<ServiceMapView> {
                 : (widget.routeMode == MapRouteMode.alternative &&
                         widget.blockedPoints.isEmpty
                     ? AppTheme.warningAmber
-                    : const Color(0xFF4285F4)));
+                    : const Color(0xFF1A73E8)));
 
-        // Dış koyu Google Navigation bordürü (en üst katman zIndex 11-12)
         polylines.add(
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_casing'),
             points: gPts,
-            width: isEmergency ? 10 : (selectedCandidate != null ? 7 : 9),
+            width: isEmergency ? 10 : (selectedCandidate != null ? 8 : 10),
             color: topCasingColor,
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
@@ -435,12 +744,11 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           ),
         );
 
-        // İç parlak Google Navigation çekirdek çizgisi (en üst katman)
         polylines.add(
           gmaps.Polyline(
             polylineId: const gmaps.PolylineId('active_route_core'),
             points: gPts,
-            width: isEmergency ? 6 : 5,
+            width: isEmergency ? 6 : (selectedCandidate != null ? 5 : 6),
             color: coreColor,
             startCap: gmaps.Cap.roundCap,
             endCap: gmaps.Cap.roundCap,
@@ -475,6 +783,37 @@ class _ServiceMapViewState extends State<ServiceMapView> {
     final gen = ++_markerBuildGen;
     final nextMarkers = <gmaps.Marker>{};
 
+    // 0. Rota gidiş yönü okları (3B yol düzlemine yapışık flat: true chevron oklar)
+    final arrowBundle = _computeActiveRouteArrows();
+    if (arrowBundle.arrows.isNotEmpty) {
+      final primaryArrowIcon =
+          await GoogleMapsPinFactory.routeDirectionArrowPin(
+        casingColor: arrowBundle.primaryCasingColor,
+        isPrimary: true,
+      );
+      final secondaryArrowIcon =
+          await GoogleMapsPinFactory.routeDirectionArrowPin(
+        casingColor: arrowBundle.secondaryCasingColor,
+        isPrimary: false,
+      );
+
+      for (var i = 0; i < arrowBundle.arrows.length; i++) {
+        final sample = arrowBundle.arrows[i];
+        nextMarkers.add(
+          gmaps.Marker(
+            markerId: gmaps.MarkerId('route_dir_arrow_$i'),
+            position: gmaps.LatLng(sample.lat, sample.lng),
+            icon: sample.isPrimaryLeg ? primaryArrowIcon : secondaryArrowIcon,
+            anchor: const Offset(0.5, 0.5),
+            flat: true,
+            rotation: sample.bearingDegrees,
+            zIndexInt: sample.isPrimaryLeg ? 14 : 11,
+            consumeTapEvents: false,
+          ),
+        );
+      }
+    }
+
     // 1. Öğrenci durakları
     for (final student in widget.students) {
       final isSkipped = widget.skippedStudentIds.contains(student.id);
@@ -498,7 +837,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           position: gmaps.LatLng(student.lat, student.lng),
           icon: icon,
           anchor: const Offset(0.5, 0.5),
-          zIndexInt: isSkipped ? 2 : (isNext ? 8 : 5),
+          zIndexInt: isSkipped ? 15 : (isNext ? 22 : 18),
           consumeTapEvents: true,
           onTap: () => widget.onStudentTap?.call(student),
         ),
@@ -516,7 +855,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
             position: gmaps.LatLng(hospital.lat, hospital.lng),
             icon: icon,
             anchor: const Offset(0.5, 0.5),
-            zIndexInt: isTarget ? 9 : 4,
+            zIndexInt: isTarget ? 23 : 16,
             consumeTapEvents: true,
             onTap: () => widget.onHospitalTap?.call(hospital),
           ),
@@ -532,7 +871,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         position: gmaps.LatLng(widget.school.lat, widget.school.lng),
         icon: schoolIcon,
         anchor: const Offset(0.5, 0.65),
-        zIndexInt: 7,
+        zIndexInt: 19,
         consumeTapEvents: true,
         onTap: () => widget.onSchoolTap?.call(),
       ),
@@ -550,7 +889,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
           position: gmaps.LatLng(obs.lat, obs.lng),
           icon: icon,
           anchor: const Offset(0.5, 0.5),
-          zIndexInt: 8,
+          zIndexInt: 21,
           consumeTapEvents: true,
           onTap: () => widget.onBlockedPointTap?.call(i, obs),
         ),
@@ -568,7 +907,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
         position: gmaps.LatLng(widget.busLocation.lat, widget.busLocation.lng),
         icon: busIcon,
         anchor: const Offset(0.5, 0.65),
-        zIndexInt: 12,
+        zIndexInt: 25,
         consumeTapEvents: true,
         onTap: () => widget.onBusTap?.call(),
       ),
@@ -583,7 +922,7 @@ class _ServiceMapViewState extends State<ServiceMapView> {
             widget.pickerPinLocation!.lat,
             widget.pickerPinLocation!.lng,
           ),
-          zIndexInt: 14,
+          zIndexInt: 26,
         ),
       );
     }
@@ -688,22 +1027,57 @@ class _ServiceMapViewState extends State<ServiceMapView> {
       }
 
       if (split.remaining.length >= 2) {
-        lines.add(
-          Polyline(
-            points: split.remaining,
-            strokeWidth: widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.2,
-            color: selectedFallbackCandidate != null
-                ? selectedFallbackCandidate.color
-                : _activeRouteColor,
-            borderStrokeWidth:
-                widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.2,
-            borderColor: selectedFallbackCandidate != null
-                ? selectedFallbackCandidate.casingColor
-                : _activeRouteCasingColor,
-            strokeCap: StrokeCap.round,
-            strokeJoin: StrokeJoin.round,
-          ),
-        );
+        if (widget.tileProvider == null) {
+          final legs = _splitRemainingAtNextStop(split.remaining);
+          if (legs.upcomingLegs.length >= 2) {
+            lines.add(
+              Polyline(
+                points: legs.upcomingLegs,
+                strokeWidth: 4.0,
+                color: const Color(0xFF60A5FA).withValues(alpha: 0.72),
+                borderStrokeWidth: 1.4,
+                borderColor: const Color(0xFF1E3A8A).withValues(alpha: 0.34),
+                strokeCap: StrokeCap.round,
+                strokeJoin: StrokeJoin.round,
+              ),
+            );
+          }
+          lines.add(
+            Polyline(
+              points: legs.currentLeg,
+              strokeWidth:
+                  widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.4,
+              color: selectedFallbackCandidate != null
+                  ? selectedFallbackCandidate.color
+                  : _activeRouteColor,
+              borderStrokeWidth:
+                  widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.3,
+              borderColor: selectedFallbackCandidate != null
+                  ? selectedFallbackCandidate.casingColor
+                  : _activeRouteCasingColor,
+              strokeCap: StrokeCap.round,
+              strokeJoin: StrokeJoin.round,
+            ),
+          );
+        } else {
+          lines.add(
+            Polyline(
+              points: split.remaining,
+              strokeWidth:
+                  widget.routeMode == MapRouteMode.emergency ? 6.2 : 5.2,
+              color: selectedFallbackCandidate != null
+                  ? selectedFallbackCandidate.color
+                  : _activeRouteColor,
+              borderStrokeWidth:
+                  widget.routeMode == MapRouteMode.emergency ? 2.8 : 2.2,
+              borderColor: selectedFallbackCandidate != null
+                  ? selectedFallbackCandidate.casingColor
+                  : _activeRouteCasingColor,
+              strokeCap: StrokeCap.round,
+              strokeJoin: StrokeJoin.round,
+            ),
+          );
+        }
       }
     }
 
@@ -712,6 +1086,45 @@ class _ServiceMapViewState extends State<ServiceMapView> {
 
   List<Marker> _buildMarkers() {
     final markers = <Marker>[];
+
+    // Yedek katmanda da rota gidiş yönü oklarını çiz (ikincil altta, birincil üstte)
+    final arrowBundle = _computeActiveRouteArrows();
+    var taggedFirstPrimary = false;
+    for (var i = 0; i < arrowBundle.arrows.length; i++) {
+      final sample = arrowBundle.arrows[i];
+      final size = sample.isPrimaryLeg ? 16.0 : 13.0;
+      final borderCol = sample.isPrimaryLeg
+          ? arrowBundle.primaryCasingColor
+          : arrowBundle.secondaryCasingColor;
+      final isFirstPrimary = sample.isPrimaryLeg && !taggedFirstPrimary;
+      if (isFirstPrimary) taggedFirstPrimary = true;
+      markers.add(
+        Marker(
+          point: LatLng(sample.lat, sample.lng),
+          width: size,
+          height: size,
+          child: IgnorePointer(
+            child: Transform.rotate(
+              angle: sample.bearingDegrees * (math.pi / 180.0),
+              child: Icon(
+                Icons.navigation_rounded,
+                key: isFirstPrimary
+                    ? const Key('route_direction_arrow_0')
+                    : null,
+                size: size - 2,
+                color: Colors.white,
+                shadows: [
+                  Shadow(
+                    color: borderCol,
+                    blurRadius: 3,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     for (final student in widget.students) {
       if (!widget.skippedStudentIds.contains(student.id)) continue;
